@@ -1,0 +1,13 @@
+[Unit]
+Description=Weekly check for Tailscale TLS certificate renewal
+
+[Timer]
+# Weekly check; `tailscale cert` only renews when <30 days remain on the
+# 90-day certificate, so most runs are no-ops.
+OnCalendar=Mon 03:00
+RandomizedDelaySec=2h
+# Catch up if the machine was off at the scheduled time.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
