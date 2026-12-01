@@ -4,11 +4,12 @@
 # Runs on the NAS as root, from a checkout of this directory. Steps:
 #   1. Pre-flight checks (root, tooling, tailnet HTTPS capability)
 #   2. Patch the MinIO systemd unit to mount the certs dir (--certs-dir)
-#   3. Install the renewal script + systemd service/timer
+#   3. Install the renewal + verification scripts and the systemd
+#      service/timer
 #   4. Run the renewal script (installs the initial certificate everywhere,
 #      updates the OMV config DB, salt-deploys, restarts MinIO)
 #   5. Clean up the historic certificate mechanisms (certbot, lego)
-#   6. Run verification
+#   6. Run verification via the installed tls-cert-verify
 #
 # No secrets are stored in this repository; the MinIO unit (which contains
 # credentials) is patched in place on the NAS.
@@ -19,6 +20,7 @@ CERT_ROOT="/etc/tailscale-certs"
 MINIO_CERT_DIR="${CERT_ROOT}/minio"
 MINIO_UNIT="/etc/systemd/system/container-minio-app.service"
 RENEW_INSTALL_PATH="/usr/local/sbin/tls-cert-renew.sh"
+VERIFY_INSTALL_PATH="/usr/local/sbin/tls-cert-verify"
 SCRIPT_SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 # Where historic lego state gets archived (RAID-backed backup area).
 LEGIO_ARCHIVE_DIR="/srv/dev-disk-by-uuid-b2ba6950-2f88-441c-b297-959b469c8b9c/os_upgrade_backup"
@@ -100,6 +102,7 @@ log "minio unit patched (restart happens after the certificate is installed)"
 # 3. Install the renewal automation.
 # ---------------------------------------------------------------------------
 install -m 700 "${SCRIPT_SRC_DIR}/renew.sh" "$RENEW_INSTALL_PATH"
+install -m 700 "${SCRIPT_SRC_DIR}/verify.sh" "$VERIFY_INSTALL_PATH"
 install -m 644 "${SCRIPT_SRC_DIR}/tailscale-cert-renew.service" /etc/systemd/system/
 install -m 644 "${SCRIPT_SRC_DIR}/tailscale-cert-renew.timer" /etc/systemd/system/
 systemctl daemon-reload
@@ -131,12 +134,12 @@ if [ -d /root/.lego ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 6. Verify end-to-end.
+# 6. Verify end-to-end, using the installed copy (proves the install too).
 # ---------------------------------------------------------------------------
-if [ -x "${SCRIPT_SRC_DIR}/verify.sh" ]; then
-    TS_HOSTNAME="$TS_HOSTNAME" "${SCRIPT_SRC_DIR}/verify.sh"
+if TS_HOSTNAME="$TS_HOSTNAME" "$VERIFY_INSTALL_PATH"; then
+    log "end-to-end verification passed"
 else
-    log "verify.sh not found next to deploy.sh; skipping (run it manually)"
+    die "end-to-end verification failed (see FAIL lines above)"
 fi
 
 log "deployment complete"
