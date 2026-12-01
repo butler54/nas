@@ -101,13 +101,17 @@ fi
 # ---------------------------------------------------------------------------
 # 3. Install primary copy (OMV/nginx reference these) and the MinIO copy.
 #    The MinIO container runs as uid 994 (user 's3'), gid 100 (users).
+#    The CAs/ directory must exist and be writable: MinIO creates it at
+#    startup and exits if it cannot.
 # ---------------------------------------------------------------------------
+install -d -m 750 -o 994 -g 100 "$MINIO_CERT_DIR"
+install -d -m 750 -o 994 -g 100 "${MINIO_CERT_DIR}/CAs"
+
 if [ "$needs_install" -eq 1 ]; then
     log "installing new certificate"
     install -m 644 "${STAGING_DIR}/server.crt" "$PRIMARY_CRT"
     install -m 600 "${STAGING_DIR}/server.key" "$PRIMARY_KEY"
 
-    install -d -m 750 -o 994 -g 100 "$MINIO_CERT_DIR"
     install -m 440 -o 994 -g 100 "${STAGING_DIR}/server.crt" "${MINIO_CERT_DIR}/public.crt"
     install -m 400 -o 994 -g 100 "${STAGING_DIR}/server.key" "${MINIO_CERT_DIR}/private.key"
 

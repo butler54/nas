@@ -92,6 +92,6 @@ remaining), the renewal timer state, and service health endpoints.
 2. Restore OMV config DB from the pre-deploy backup:
    `cp /root/config.xml.pre-tls-YYYYMMDD /etc/openmediavault/config.xml`
    followed by `omv-salt deploy run certificates nginx`
-3. Revert the MinIO unit: remove the `-v .../certs:ro` volume and
+3. Revert the MinIO unit: remove the `-v .../certs` volume and
    `--certs-dir /certs` arguments, `systemctl daemon-reload && systemctl
    restart container-minio-app.service`

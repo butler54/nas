@@ -63,22 +63,36 @@ unit_path, certs_dir = sys.argv[1], sys.argv[2]
 with open(unit_path) as f:
     original = f.read()
 
-if "--certs-dir" in original:
+expected_vol = " -v {}:/certs ".format(certs_dir)
+if expected_vol in original and "--certs-dir /certs" in original:
     print("[deploy] minio unit already patched")
     sys.exit(0)
 
-patched = original.replace('":/data/  ', '":/data/ -v {}:/certs:ro '.format(certs_dir), 1)
-if patched == original:
-    sys.exit("could not locate the data volume mount in the minio unit; aborting")
-patched = patched.replace('--console-address ":9001"',
-                          '--console-address ":9001" --certs-dir /certs', 1)
+patched = original
+# Repair malformed variants written by earlier revisions of this script
+# (an escaped container path, or a read-only mount that MinIO rejects).
+patched = patched.replace(":\\/certs:ro", ":/certs")
+patched = patched.replace("{}:/certs:ro".format(certs_dir), "{}:/certs".format(certs_dir))
+if expected_vol not in patched:
+    patched = patched.replace('":/data/  ', '":/data/ ' + expected_vol.strip() + ' ', 1)
+    if expected_vol not in patched:
+        sys.exit("could not insert the certs volume into the minio unit; aborting")
 if "--certs-dir" not in patched:
-    sys.exit("could not add --certs-dir to the minio unit; aborting")
+    patched = patched.replace('--console-address ":9001"',
+                              '--console-address ":9001" --certs-dir /certs', 1)
+    if "--certs-dir" not in patched:
+        sys.exit("could not add --certs-dir to the minio unit; aborting")
 
 with open(unit_path, "w") as f:
     f.write(patched)
 print("[deploy] minio unit patched with certs volume and --certs-dir")
 PY
+# MinIO (2022 release) creates a CAs/ directory inside the certs dir at
+# startup; it must exist and be writable by the container user, and the
+# mount must NOT be read-only or MinIO exits with
+# "Unable to create certs CA directory at /certs/CAs".
+install -d -m 750 -o 994 -g 100 "$MINIO_CERT_DIR"
+install -d -m 750 -o 994 -g 100 "${MINIO_CERT_DIR}/CAs"
 systemctl daemon-reload
 log "minio unit patched (restart happens after the certificate is installed)"
 
