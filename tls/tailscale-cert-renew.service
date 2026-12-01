@@ -6,9 +6,30 @@ After=network-online.target tailscaled.service
 # The timer fires silently; push an alert (journald, marker file, wall,
 # optional webhook) when the renewal fails.
 OnFailure=tls-cert-alert@%n.service
+# Failed attempts retry hourly (Restart= below) instead of waiting a week
+# for the next timer firing, so never give up on a unit that keeps failing.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/tls-cert-renew.sh
 # Be gentle with the old CPU; renewal is never time-critical to the minute.
 Nice=10
+# A wedged `tailscale cert` or half-open TLS listener must never leave this
+# oneshot active forever: while it is active, systemd will not start a
+# second instance, so every later timer firing would be a no-op and the
+# certificate would silently age out.
+TimeoutStartSec=600
+# A failed attempt (e.g. the Persistent=true boot catch-up racing a
+# not-yet-connected tailnet) retries hourly rather than waiting a week.
+Restart=on-failure
+RestartSec=1h
+# Hardening for a root oneshot that handles private keys. Deliberately no
+# ProtectSystem/ProtectKernelTunables/...: the script writes /etc and
+# /var/lib and calls systemctl and omv-salt.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+RestrictSUIDSGID=yes
+UMask=0077
+MemoryMax=512M
