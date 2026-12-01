@@ -3,9 +3,11 @@
 # nas.story-beta.ts.net is installed and served by OMV (nginx) and MinIO.
 #
 # No-ops unless end-state actually differs from the staged certificate.
-# Change detection is end-state based (files, OMV config DB, and what
-# MinIO is currently serving), so a partially-failed previous run
-# self-heals on the next invocation.
+# Change detection is end-state based (files, OMV config DB, the
+# salt-rendered cert nginx reads, and what nginx and MinIO are currently
+# serving), so a partially-failed previous run self-heals on the next
+# invocation. Final verification is identity-based (served fingerprints
+# must equal the staged fingerprint), not just expiry-based.
 #
 # Installed by deploy.sh to /usr/local/sbin/tls-cert-renew.sh and invoked
 # weekly by tailscale-cert-renew.timer.
@@ -50,13 +52,24 @@ fi
 openssl x509 -in "${STAGING_DIR}/server.crt" -noout -checkend $((MIN_DAYS_REMAINING * 86400)) \
     || die "staged certificate expires within ${MIN_DAYS_REMAINING} days"
 
+# Defense in depth: never install a certificate that is not actually for
+# our hostname, whatever tailscale handed us.
+san="$(openssl x509 -in "${STAGING_DIR}/server.crt" -noout -ext subjectAltName 2>/dev/null || true)"
+printf '%s' "$san" | tr ',' '\n' | tr -d ' \t' | grep -qxF "DNS:${TS_HOSTNAME}" \
+    || die "staged certificate does not cover ${TS_HOSTNAME} (subjectAltName mismatch)"
+
 STAGED_FP="$(fingerprint "${STAGING_DIR}/server.crt")"
+[ -n "$STAGED_FP" ] || die "could not fingerprint the staged certificate"
 
 # ---------------------------------------------------------------------------
 # 2. End-state change detection: staged certificate vs (a) installed files,
-#    (b) OMV config DB, (c) the certificate MinIO is currently serving.
+#    (b) OMV config DB, (c) the salt-rendered cert file nginx actually
+#    reads, (d) the MinIO cert files, and what nginx (:443) and MinIO
+#    (:9000) are currently serving.
 # ---------------------------------------------------------------------------
 needs_install=0
+needs_restart_minio=0
+needs_nginx_reload=0
 
 if [ ! -f "$PRIMARY_CRT" ] || [ "$(fingerprint "$PRIMARY_CRT")" != "$STAGED_FP" ]; then
     needs_install=1
@@ -83,17 +96,35 @@ if [ -n "$db_differs" ]; then
     log "OMV config DB certificate differs from staged (or unreadable)"
 fi
 
+# nginx does not read $PRIMARY_CRT; it reads the file salt renders from
+# the OMV config DB (/etc/ssl/certs/openmediavault-<uuid>.crt). If that
+# artifact is missing or stale, salt must re-render it.
+NGINX_SITE_CONF="/etc/nginx/sites-enabled/openmediavault-webgui"
+salt_crt="$(awk '$1 == "ssl_certificate" {print $2; exit}' "$NGINX_SITE_CONF" 2>/dev/null | tr -d ';')"
+if [ -z "$salt_crt" ] || [ ! -f "$salt_crt" ] || [ "$(fingerprint "$salt_crt")" != "$STAGED_FP" ]; then
+    needs_install=1
+    log "salt-rendered nginx certificate differs from staged (or missing/unparseable)"
+fi
+
+if [ ! -f "${MINIO_CERT_DIR}/public.crt" ] || [ "$(fingerprint "${MINIO_CERT_DIR}/public.crt")" != "$STAGED_FP" ]; then
+    needs_install=1
+    log "minio certificate file differs from staged (or missing)"
+fi
+
 served_fp() {
     echo | openssl s_client -connect "127.0.0.1:$1" -servername "$TS_HOSTNAME" 2>/dev/null \
         | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2
 }
 if [ "$(served_fp 9000)" != "$STAGED_FP" ]; then
     needs_restart_minio=1
-else
-    needs_restart_minio=0
+    log "minio is not serving the staged certificate on :9000"
+fi
+if [ "$(served_fp 443)" != "$STAGED_FP" ]; then
+    needs_nginx_reload=1
+    log "nginx is not serving the staged certificate on :443"
 fi
 
-if [ "$needs_install" -eq 0 ] && [ "$needs_restart_minio" -eq 0 ]; then
+if [ "$needs_install" -eq 0 ] && [ "$needs_restart_minio" -eq 0 ] && [ "$needs_nginx_reload" -eq 0 ]; then
     log "certificate unchanged and fully installed (expires $(openssl x509 -in "$PRIMARY_CRT" -noout -enddate | cut -d= -f2)); nothing to do"
     exit 0
 fi
@@ -147,7 +178,29 @@ PY
 fi
 
 # ---------------------------------------------------------------------------
-# 5. Restart MinIO only when it is not already serving the staged
+# 5. Explicit nginx reload when :443 still serves a stale certificate.
+#    Salt only reloads nginx when its own rendered files changed, so an
+#    unchanged-DB-but-stale-nginx (or a silently failed reload) state
+#    must be repaired here rather than trusted.
+# ---------------------------------------------------------------------------
+if [ "$(served_fp 443)" != "$STAGED_FP" ]; then
+    log "nginx on :443 is not serving the staged certificate; reloading nginx"
+    nginx -t 2>&1 || die "nginx -t failed; refusing to reload"
+    systemctl reload nginx || die "systemctl reload nginx failed"
+    reloaded=0
+    for _ in 1 2 3 4 5; do
+        sleep 1
+        if [ "$(served_fp 443)" = "$STAGED_FP" ]; then
+            reloaded=1
+            break
+        fi
+    done
+    [ "$reloaded" -eq 1 ] || die "nginx still not serving the staged certificate on :443 after reload"
+    log "nginx now serving the staged certificate on :443"
+fi
+
+# ---------------------------------------------------------------------------
+# 6. Restart MinIO only when it is not already serving the staged
 #    certificate (covers a just-patched unit, a renewal, or a stale
 #    container) — avoids a weekly restart blip.
 # ---------------------------------------------------------------------------
@@ -161,13 +214,18 @@ if [ "$needs_restart_minio" -eq 1 ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 6. Post-change verification. A failure here fails the unit so it is
-#    visible, rather than silently serving a stale certificate.
+# 7. Post-change verification. Identity-based: each served certificate
+#    must match the staged fingerprint, not merely be unexpired. A failure
+#    here fails the unit so it is visible, rather than silently serving
+#    a stale certificate.
 # ---------------------------------------------------------------------------
 for port in 443 9000 9001; do
+    if [ "$(served_fp "$port")" != "$STAGED_FP" ]; then
+        die "port ${port} is not serving the staged certificate (identity mismatch)"
+    fi
     echo | openssl s_client -connect "127.0.0.1:${port}" -servername "$TS_HOSTNAME" 2>/dev/null \
         | openssl x509 -noout -checkend $((MIN_DAYS_REMAINING * 86400)) \
-        || die "port ${port} is not serving a valid certificate"
+        || die "port ${port} is serving a certificate expiring within ${MIN_DAYS_REMAINING} days"
 done
-log "verified TLS on :443, :9000, :9001"
+log "verified certificate identity and expiry on :443, :9000, :9001"
 log "renewal complete"
