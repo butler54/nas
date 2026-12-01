@@ -34,26 +34,55 @@ die() { printf '[deploy] ERROR: %s\n' "$*" >&2; exit 1; }
 command -v tailscale >/dev/null 2>&1 || die "tailscale is not installed"
 command -v omv-confdbadm >/dev/null 2>&1 || die "omv-confdbadm not found (not an OMV system?)"
 command -v openssl >/dev/null 2>&1 || die "openssl not installed"
-systemctl list-unit-files "${MINIO_UNIT##*/}" >/dev/null 2>&1 || die "minio unit not found: ${MINIO_UNIT##*/}"
+# A plain `systemctl list-unit-files <name>` exits 0 even when the unit
+# does not exist (finding #18), so this guard never fired. Check the
+# unit file itself, like patch-minio-unit.sh does.
+[ -f "$MINIO_UNIT" ] || die "minio unit not found: ${MINIO_UNIT}"
 
 # ---------------------------------------------------------------------------
 # 1. Pre-flight: prove the tailnet can issue certificates before changing
 #    anything. Also take a fresh config DB backup for rollback.
 # ---------------------------------------------------------------------------
 log "pre-flight: testing tailnet certificate issuance"
-if ! tailscale cert --cert-file /tmp/tls-deploy-preflight.crt \
-                    --key-file /tmp/tls-deploy-preflight.key \
-                    "$TS_HOSTNAME" 2>/tmp/tls-deploy-preflight.err; then
-    cat /tmp/tls-deploy-preflight.err >&2
+# The pre-flight key must never live at a fixed, predictable path under
+# world-writable /tmp (finding #10): a pre-planted symlink would make
+# root write the key (and this script's rm delete files) wherever an
+# attacker chose, and an abort between issuance and cleanup abandoned
+# the key in /tmp. mktemp -d gives an unpredictable root-only (0700)
+# directory, and the EXIT trap removes it on every exit path —
+# including the die() calls below — so no key is ever left behind.
+preflight_dir="$(mktemp -d)" || die "mktemp failed for the pre-flight directory"
+trap 'rm -rf "$preflight_dir"' EXIT
+if ! tailscale cert --cert-file "${preflight_dir}/preflight.crt" \
+                    --key-file "${preflight_dir}/preflight.key" \
+                    "$TS_HOSTNAME" 2>"${preflight_dir}/preflight.err"; then
+    cat "${preflight_dir}/preflight.err" >&2
     die "tailscale cert failed — enable HTTPS certificates for the tailnet (admin console → DNS)"
 fi
-openssl x509 -in /tmp/tls-deploy-preflight.crt -noout -subject \
+openssl x509 -in "${preflight_dir}/preflight.crt" -noout -subject \
     | grep -q "CN *= *${TS_HOSTNAME}" || die "issued certificate is not for ${TS_HOSTNAME}"
-rm -f /tmp/tls-deploy-preflight.crt /tmp/tls-deploy-preflight.key /tmp/tls-deploy-preflight.err
+rm -f "${preflight_dir}/preflight.crt" "${preflight_dir}/preflight.key" "${preflight_dir}/preflight.err"
 
 BACKUP="/root/config.xml.pre-tls-$(date +%Y%m%d-%H%M%S)"
 cp -a /etc/openmediavault/config.xml "$BACKUP"
 log "config DB backed up to ${BACKUP}"
+
+# Prune older pre-tls backups (finding #17): every run took a new copy
+# and each one contains a TLS private key, so they accumulated without
+# bound. Keep the newest 3 (including the one just taken).
+shopt -s nullglob
+tls_backups=(/root/config.xml.pre-tls-*)
+shopt -u nullglob
+if (( ${#tls_backups[@]} > 3 )); then
+    # Sort by name, not mtime: cp -a preserves the source config.xml
+    # mtime, so two backups taken while config.xml was unchanged share
+    # an mtime and mtime ordering would be arbitrary between them. The
+    # %Y%m%d-%H%M%S stamp is fixed-width, so lexicographic order is
+    # chronological. Filenames in this pattern contain no spaces, so
+    # the pipeline is safe; xargs -r is a no-op on empty input.
+    printf '%s\n' "${tls_backups[@]}" | sort -r | tail -n +4 | xargs -r rm -f --
+    log "pruned $(( ${#tls_backups[@]} - 3 )) old config DB backup(s); keeping the newest 3"
+fi
 
 # ---------------------------------------------------------------------------
 # 2. Patch the MinIO unit (idempotent): mount the certs directory and
@@ -97,15 +126,38 @@ if systemctl is-enabled --quiet certbot.timer 2>/dev/null; then
     systemctl disable --now certbot.timer
     log "certbot.timer disabled"
 fi
-if dpkg -l certbot 2>/dev/null | grep -q '^ii'; then
-    DEBIAN_FRONTEND=noninteractive apt-get purge -y certbot >/dev/null
-    log "certbot package purged"
+if dpkg -l certbot 2>/dev/null | grep -q '^ii' \
+        || dpkg -l python3-certbot 2>/dev/null | grep -q '^ii'; then
+    # Purge python3-certbot in the same step (finding #19): purging
+    # only certbot left the library package installed as an orphan.
+    # apt-get purge is a no-op for packages that are not installed, so
+    # naming both is safe on re-runs.
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y certbot python3-certbot >/dev/null
+    log "certbot and python3-certbot packages purged"
+fi
+# Leftover certbot state (finding #19): /var/lib/letsencrypt holds only
+# ACME account keys for the dead setup, so plain removal is fine.
+if [ -d /var/lib/letsencrypt ]; then
+    rm -rf /var/lib/letsencrypt
+    log "removed leftover /var/lib/letsencrypt (certbot ACME state)"
 fi
 if [ -d /root/.lego ]; then
+    # Guard before archiving (finding #19): if the RAID is not mounted,
+    # install -d would silently create the archive path on the root
+    # filesystem and the archive would land on the wrong disk — while
+    # /root/.lego is still deleted below. Resolve the filesystem that
+    # actually contains the archive dir and require it to be a real
+    # (non-root) mount. Note: the archive dir is a subdirectory of the
+    # RAID mount, not a mountpoint itself, so findmnt --mountpoint (an
+    # exact-match test) would always fail here.
+    archive_fs="$(findmnt --noheadings --output TARGET --target "$LEGIO_ARCHIVE_DIR" 2>/dev/null)" \
+        || die "archive dir ${LEGIO_ARCHIVE_DIR} is not on a mounted filesystem (RAID not mounted?); refusing to archive"
+    [ "$archive_fs" != "/" ] \
+        || die "archive dir ${LEGIO_ARCHIVE_DIR} resolves to the root filesystem (RAID not mounted?); refusing to archive"
     install -d "$LEGIO_ARCHIVE_DIR"
     tar czf "${LEGIO_ARCHIVE_DIR}/lego-archive-$(date +%Y%m%d).tgz" -C /root .lego
     rm -rf /root/.lego
-    log "historic lego state archived to ${LEGIO_ARCHIVE_DIR} and removed"
+    log "historic lego state archived to ${LEGIO_ARCHIVE_DIR} (on ${archive_fs}) and removed"
 fi
 
 # ---------------------------------------------------------------------------
