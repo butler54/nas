@@ -8,8 +8,11 @@
 #     by ssl_certificate in /etc/nginx/sites-enabled/openmediavault-webgui
 #     matches the installed certificate, its key is root-only, and the
 #     nginx and MinIO key/certificate pairs match
-#   - the MinIO unit still carries --certs-dir /certs and the certs volume
-#     (and the self-heal patcher that re-applies them is installed)
+#   - the MinIO unit still carries --certs-dir /certs and the read-only
+#     certs volume (-v .../certs:ro), the certs dir is NOT owned by the
+#     MinIO user (defense-in-depth check for the directory-ownership
+#     half of that hardening, finding #9), and the self-heal patcher
+#     that re-applies the unit arguments is installed
 #   - nginx (:443), MinIO (:9000) and MinIO console (:9001) serve the
 #     installed certificate (identity, not just expiry), for
 #     nas.story-beta.ts.net, issued by Let's Encrypt, with at least
@@ -164,13 +167,28 @@ if [ -f "$MINIO_UNIT" ]; then
     else
         fail "minio unit is missing --certs-dir /certs (${MINIO_UNIT})"
     fi
-    if grep -qF -- "-v ${MINIO_CERT_DIR}:/certs" "$MINIO_UNIT"; then
-        ok "minio unit mounts ${MINIO_CERT_DIR} at /certs"
+    if grep -qF -- "-v ${MINIO_CERT_DIR}:/certs:ro" "$MINIO_UNIT"; then
+        ok "minio unit mounts ${MINIO_CERT_DIR} at /certs read-only (:ro)"
     else
-        fail "minio unit is missing the certs volume (-v ${MINIO_CERT_DIR}:/certs)"
+        fail "minio unit is missing the read-only certs volume (-v ${MINIO_CERT_DIR}:/certs:ro)"
     fi
 else
     fail "minio unit not found (${MINIO_UNIT})"
+fi
+# Defense in depth for finding #9: the certs dir must not be owned by
+# the MinIO user — anything running as that uid (the internet-adjacent
+# S3 server) must not be able to replace its own served certificate or
+# write arbitrary files into the directory.
+minio_uid="$(id -u s3 2>/dev/null || true)"
+certs_dir_uid="$(stat -c '%u' "$MINIO_CERT_DIR" 2>/dev/null || true)"
+if [ -z "$certs_dir_uid" ]; then
+    fail "minio certs dir is missing for the ownership check (${MINIO_CERT_DIR})"
+elif [ -z "$minio_uid" ]; then
+    fail "cannot resolve the MinIO user ('s3') for the certs dir ownership check"
+elif [ "$certs_dir_uid" = "$minio_uid" ]; then
+    fail "minio certs dir is owned by the MinIO user (uid ${minio_uid}); it must be root-owned (finding #9)"
+else
+    ok "minio certs dir is not owned by the MinIO user (uid ${certs_dir_uid})"
 fi
 
 echo "== served certificates (identity, issuer, hostname, expiry) =="
