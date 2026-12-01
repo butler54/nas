@@ -9,8 +9,10 @@
 #      template unit, monit check)
 #   4. Run the renewal script (installs the initial certificate everywhere,
 #      updates the OMV config DB, salt-deploys, restarts MinIO)
-#   5. Clean up the historic certificate mechanisms (certbot, lego)
-#   6. Run verification via the installed tls-cert-verify
+#   5. Force HTTPS for the OMV web UI: set OMV's own forcessl flag
+#      (conf.system.webadmin) so nginx redirects :80 to https
+#   6. Clean up the historic certificate mechanisms (certbot, lego)
+#   7. Run verification via the installed tls-cert-verify
 #
 # No secrets are stored in this repository; the MinIO unit (which contains
 # credentials) is patched in place on the NAS.
@@ -120,7 +122,40 @@ log "monit tls-cert-verify check installed and monit reloaded"
 TS_HOSTNAME="$TS_HOSTNAME" "$RENEW_INSTALL_PATH"
 
 # ---------------------------------------------------------------------------
-# 5. Clean up the historic certificate mechanisms.
+# 5. Force HTTPS for the OMV web UI (finding #13). nginx serves the UI on
+#    both :80 (cleartext, 200, no redirect) and :443, so OMV admin
+#    credentials could be posted in plaintext on the LAN and over
+#    Tailscale. Set OMV's own "force SSL" flag — the forcessl boolean in
+#    the conf.system.webadmin config DB object — rather than hand-editing
+#    the salt-rendered nginx site, so the redirect survives OMV GUI
+#    "apply" operations; then salt-deploy nginx to render it. Guarded: if
+#    the conf.system.webadmin model cannot be read (non-OMV system), log
+#    a warning and skip — the redirect is a hardening nicety, not a
+#    prerequisite.
+# ---------------------------------------------------------------------------
+webadmin_status=0
+webadmin_json="$(omv-confdbadm read conf.system.webadmin 2>/dev/null)" || webadmin_status=$?
+if [ "$webadmin_status" -ne 0 ] \
+        || ! printf '%s' "$webadmin_json" | python3 -c 'import json, sys; json.load(sys.stdin)' >/dev/null 2>&1; then
+    log "WARNING: conf.system.webadmin is unreadable; skipping the force-SSL redirect (finding #13 not applied)"
+elif printf '%s' "$webadmin_json" | python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("forcessl") is True else 1)'; then
+    log "OMV web UI already forces SSL (forcessl is true); nothing to do"
+else
+    # Same pattern renew.sh uses for the certificate object: read the
+    # object, change the field in python, feed the full object back via
+    # stdin (`omv-confdbadm update conf.system.webadmin -`). The model
+    # is a single dict, not a list of objects.
+    printf '%s' "$webadmin_json" | python3 -c 'import json, sys
+obj = json.load(sys.stdin)
+obj["forcessl"] = True
+json.dump(obj, sys.stdout)
+' | omv-confdbadm update conf.system.webadmin -
+    omv-salt deploy run nginx >/dev/null
+    log "OMV web UI set to force SSL; nginx salt-deployed (plain :80 now redirects to https)"
+fi
+
+# ---------------------------------------------------------------------------
+# 6. Clean up the historic certificate mechanisms.
 # ---------------------------------------------------------------------------
 if systemctl is-enabled --quiet certbot.timer 2>/dev/null; then
     systemctl disable --now certbot.timer
@@ -161,7 +196,7 @@ if [ -d /root/.lego ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 6. Verify end-to-end, using the installed copy (proves the install too).
+# 7. Verify end-to-end, using the installed copy (proves the install too).
 # ---------------------------------------------------------------------------
 if TS_HOSTNAME="$TS_HOSTNAME" "$VERIFY_INSTALL_PATH"; then
     log "end-to-end verification passed"

@@ -23,7 +23,9 @@
 #     differing, not as a trivial match
 #   - the renewal timer is active and enabled; the renewal service is not
 #     failed and its last result is success
-#   - service health endpoints respond over HTTPS
+#   - service health endpoints respond over HTTPS, and the web UI's
+#     plain :80 listener redirects to https (301/308) instead of
+#     serving the UI in cleartext (finding #13)
 #
 # Exit code 0 = all checks passed.
 #
@@ -276,6 +278,8 @@ check "minio unit patcher is installed" test -x /usr/local/sbin/tls-patch-minio-
 
 echo "== health endpoints over HTTPS =="
 check "OMV web UI responds (HTTP 200/302)" sh -c "curl -s -o /dev/null -w '%{http_code}' https://${TS_HOSTNAME}/ | grep -qE '^(200|302)$'"
+# finding #13: the :80 listener must redirect, never serve a cleartext 200.
+check "OMV web UI redirects plain HTTP to https (301/308)" sh -c "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/ | grep -qE '^(301|308)$'"
 check "MinIO API health" sh -c "curl -s -o /dev/null -w '%{http_code}' https://${TS_HOSTNAME}:9000/minio/health/live | grep -q '^200$'"
 check "MinIO console responds" sh -c "curl -sk -o /dev/null -w '%{http_code}' https://${TS_HOSTNAME}:9001/ | grep -qE '^(200|302)$'"
 
