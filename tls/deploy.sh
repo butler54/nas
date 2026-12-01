@@ -89,8 +89,8 @@ install -m 700 "${SCRIPT_SRC_DIR}/renew.sh" "$RENEW_INSTALL_PATH"
 install -m 644 "${SCRIPT_SRC_DIR}/tailscale-cert-renew.service" /etc/systemd/system/
 install -m 644 "${SCRIPT_SRC_DIR}/tailscale-cert-renew.timer" /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable tailscale-cert-renew.timer >/dev/null
-log "renewal timer installed and enabled"
+systemctl enable --now tailscale-cert-renew.timer >/dev/null
+log "renewal timer installed, enabled and started"
 
 # ---------------------------------------------------------------------------
 # 4. Run the renewal script — performs the initial certificate installation
