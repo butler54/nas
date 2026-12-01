@@ -213,6 +213,19 @@ Run on the NAS as root from a checkout of this directory:
 Idempotent: safe to re-run. See `deploy.sh --help`-style header for
 environment overrides (`TS_HOSTNAME`).
 
+Notes on per-run side effects:
+
+- each run takes a fresh config DB backup at
+  `/root/config.xml.pre-tls-<timestamp>` (it contains a TLS private
+  key) and then prunes older `config.xml.pre-tls-*` backups, keeping
+  the newest 3 — so key-bearing backups no longer accumulate without
+  bound
+- the historic lego state is archived to the RAID-backed
+  `os_upgrade_backup` directory only after the script confirms that
+  path lives on a mounted, non-root filesystem; if the RAID is not
+  mounted, the run dies instead of archiving to the SD-card root
+  filesystem and deleting `/root/.lego`
+
 ## Renewal
 
 Automatic. Check status with:
