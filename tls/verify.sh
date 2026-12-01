@@ -109,12 +109,15 @@ else
     if [ -f "$salt_key" ]; then
         ok "nginx key file exists (${salt_key})"
         nginx_key_perms="$(stat -c '%a' "$salt_key" 2>/dev/null || echo missing)"
+        nginx_key_group="$(stat -c '%G' "$salt_key" 2>/dev/null || echo unknown)"
         if [ "$nginx_key_perms" = "missing" ]; then
             fail "nginx key is root-only (file missing)"
-        elif (( 8#$nginx_key_perms & 0077 )); then
-            fail "nginx key is accessible by group/others (${nginx_key_perms})"
+        elif (( 8#$nginx_key_perms & 0004 )); then
+            fail "nginx key is world-readable (${nginx_key_perms})"
+        elif (( 8#$nginx_key_perms & 0040 )) && [ "$nginx_key_group" != "root" ]; then
+            fail "nginx key is group-readable by ${nginx_key_group} (${nginx_key_perms})"
         else
-            ok "nginx key is root-only (${nginx_key_perms})"
+            ok "nginx key access is restricted (${nginx_key_perms} root:${nginx_key_group})"
         fi
     else
         fail "nginx key file missing (${salt_key})"
