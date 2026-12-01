@@ -3,6 +3,9 @@ Description=Renew Tailscale TLS certificate for nas.story-beta.ts.net
 Documentation=https://tailscale.com/kb/1150/enabling-https
 Wants=network-online.target
 After=network-online.target tailscaled.service
+# The timer fires silently; push an alert (journald, marker file, wall,
+# optional webhook) when the renewal fails.
+OnFailure=tls-cert-alert@%n.service
 
 [Service]
 Type=oneshot

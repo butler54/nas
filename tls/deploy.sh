@@ -4,8 +4,9 @@
 # Runs on the NAS as root, from a checkout of this directory. Steps:
 #   1. Pre-flight checks (root, tooling, tailnet HTTPS capability)
 #   2. Patch the MinIO systemd unit to mount the certs dir (--certs-dir)
-#   3. Install the renewal + verification scripts and the systemd
-#      service/timer
+#   3. Install the renewal + verification scripts, the systemd
+#      service/timer, and the failure alerting (OnFailure alert script +
+#      template unit, monit check)
 #   4. Run the renewal script (installs the initial certificate everywhere,
 #      updates the OMV config DB, salt-deploys, restarts MinIO)
 #   5. Clean up the historic certificate mechanisms (certbot, lego)
@@ -21,6 +22,8 @@ MINIO_CERT_DIR="${CERT_ROOT}/minio"
 MINIO_UNIT="/etc/systemd/system/container-minio-app.service"
 RENEW_INSTALL_PATH="/usr/local/sbin/tls-cert-renew.sh"
 VERIFY_INSTALL_PATH="/usr/local/sbin/tls-cert-verify"
+ALERT_INSTALL_PATH="/usr/local/sbin/tls-cert-alert.sh"
+ALERT_MARKER_FILE="/var/lib/tls-renew/FAILED"
 SCRIPT_SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 # Where historic lego state gets archived (RAID-backed backup area).
 LEGIO_ARCHIVE_DIR="/srv/dev-disk-by-uuid-b2ba6950-2f88-441c-b297-959b469c8b9c/os_upgrade_backup"
@@ -103,11 +106,17 @@ log "minio unit patched (restart happens after the certificate is installed)"
 # ---------------------------------------------------------------------------
 install -m 700 "${SCRIPT_SRC_DIR}/renew.sh" "$RENEW_INSTALL_PATH"
 install -m 700 "${SCRIPT_SRC_DIR}/verify.sh" "$VERIFY_INSTALL_PATH"
+install -m 700 "${SCRIPT_SRC_DIR}/tls-cert-alert.sh" "$ALERT_INSTALL_PATH"
 install -m 644 "${SCRIPT_SRC_DIR}/tailscale-cert-renew.service" /etc/systemd/system/
 install -m 644 "${SCRIPT_SRC_DIR}/tailscale-cert-renew.timer" /etc/systemd/system/
+install -m 644 "${SCRIPT_SRC_DIR}/tls-cert-alert@.service" /etc/systemd/system/
+install -m 644 "${SCRIPT_SRC_DIR}/monit-tls-cert.conf" /etc/monit/conf.d/tls-cert.conf
 systemctl daemon-reload
 systemctl enable --now tailscale-cert-renew.timer >/dev/null
 log "renewal timer installed, enabled and started"
+# Pick up the monit check; older monit packages map reload to restart.
+systemctl reload monit || systemctl restart monit
+log "monit tls-cert-verify check installed and monit reloaded"
 
 # ---------------------------------------------------------------------------
 # 4. Run the renewal script — performs the initial certificate installation
@@ -141,5 +150,11 @@ if TS_HOSTNAME="$TS_HOSTNAME" "$VERIFY_INSTALL_PATH"; then
 else
     die "end-to-end verification failed (see FAIL lines above)"
 fi
+
+# Only now, with a known-good deployment, is a previously recorded
+# renewal failure resolved: clear the marker. Failed renewals write it;
+# deploy.sh must never clear it mid-deploy.
+rm -f "$ALERT_MARKER_FILE"
+log "stale failure marker cleared (if any)"
 
 log "deployment complete"
