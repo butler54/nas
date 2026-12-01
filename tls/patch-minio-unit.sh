@@ -58,6 +58,7 @@ install -d -m 750 -o "$MINIO_UID" -g "$MINIO_GID" "${MINIO_CERT_DIR}/CAs"
 # 10 = patched, anything else = hard failure (message already printed).
 patch_status=0
 python3 - "$MINIO_UNIT" "$MINIO_CERT_DIR" <<'PY' || patch_status=$?
+import re
 import sys
 
 unit_path, certs_dir = sys.argv[1], sys.argv[2]
@@ -75,8 +76,17 @@ patched = original
 patched = patched.replace(":\\/certs:ro", ":/certs")
 patched = patched.replace("{}:/certs:ro".format(certs_dir), "{}:/certs".format(certs_dir))
 if expected_vol not in patched:
-    patched = patched.replace('":/data/  ', '":/data/ ' + expected_vol.strip() + ' ', 1)
-    if expected_vol not in patched:
+    # Insert after the /data volume mount. The anchor is a regex (the data
+    # volume path followed by one or more spaces) rather than a literal
+    # two-space string: OMV renders two spaces, but a unit that has been
+    # patched and re-stripped, or rendered differently, may carry one.
+    patched, n_subs = re.subn(
+        r'(":/data/"\s+)',
+        "\\1" + expected_vol.strip() + " ",
+        patched,
+        count=1,
+    )
+    if n_subs == 0 or expected_vol not in patched:
         sys.exit("[tls-minio-unit] ERROR: could not insert the certs volume into the minio unit (no /data/ volume anchor); aborting")
 if "--certs-dir" not in patched:
     patched = patched.replace('--console-address ":9001"',
