@@ -41,14 +41,14 @@ check "minio key is not world-readable (${minio_key_perms})" test "$minio_key_pe
 
 echo "== served certificates (issuer, hostname, expiry) =="
 for port in 443 9000 9001; do
-    served=$(echo | openssl s_client -connect "127.0.0.1:${port}" -servername "$TS_HOSTNAME" 2>/dev/null | openssl x509 -noout -subject -issuer -checkend $((MIN_DAYS_REMAINING * 86400)) 2>/dev/null) || served=""
+    served=$(echo | openssl s_client -connect "127.0.0.1:${port}" -servername "$TS_HOSTNAME" 2>/dev/null | openssl x509 -noout -subject -issuer -enddate -checkend $((MIN_DAYS_REMAINING * 86400)) 2>/dev/null) || served=""
     if [ -z "$served" ]; then
         fail ":${port} does not serve a certificate"
         continue
     fi
     if printf '%s' "$served" | grep -q "CN *= *${TS_HOSTNAME}"; then ok ":${port} serves ${TS_HOSTNAME}"; else fail ":${port} hostname mismatch: $(printf '%s' "$served" | head -1)"; fi
     if printf '%s' "$served" | grep -q "Let's Encrypt"; then ok ":${port} issuer is Let's Encrypt"; else fail ":${port} unexpected issuer"; fi
-    if printf '%s' "$served" | grep -q "won't expire"; then ok ":${port} >${MIN_DAYS_REMAINING} days remaining"; else fail ":${port} expires within ${MIN_DAYS_REMAINING} days"; fi
+    if printf '%s' "$served" | grep -q "will not expire"; then ok ":${port} >${MIN_DAYS_REMAINING} days remaining"; else fail ":${port} expires within ${MIN_DAYS_REMAINING} days"; fi
     note "$(printf '%s' "$served" | grep -o 'notAfter=.*' || true)"
 done
 
