@@ -39,8 +39,8 @@ Design notes:
   credentials) is patched in place on the NAS by `deploy.sh`; only the patch
   logic lives here.
 - **Failure visibility**: the renewal runs as a oneshot systemd service; any
-  failure marks the unit failed and is journald-visible
-  (`systemctl list-units --state=failed`).
+  failure marks the unit failed (journald/systemd-visible) and triggers the
+  `OnFailure=` alert chain — see "Failure visibility / alerting" below.
 - **Identity-based verification**: the renewal script's no-op decision and
   its final verification compare the SHA-256 fingerprint *served* on
   `:443`/`:9000`/`:9001` (plus the salt-rendered nginx cert file and the
@@ -87,6 +87,51 @@ Manual run (safe; no-ops unless the cert is due):
 systemctl start tailscale-cert-renew.service
 ```
 
+## Failure visibility / alerting
+
+A renewal failure is pushed to the operator, not only pullable from
+`systemctl`/`journald`:
+
+- **OnFailure chain**: `tailscale-cert-renew.service` carries
+  `OnFailure=tls-cert-alert@%n.service`, which starts the
+  `tls-cert-alert@.service` template with the failed unit's name as the
+  instance.
+- **Alert script**: the template runs `/usr/local/sbin/tls-cert-alert.sh
+  <unit>` (installed by `deploy.sh`, mode 700). Every action is
+  failure-tolerant and the script always exits 0, so the alert can never
+  itself fail the chain. Actions, in order:
+  1. `logger -p daemon.error -t tls-alert` → journald, the always-present
+     channel: `journalctl -t tls-alert`
+  2. writes the marker file `/var/lib/tls-renew/FAILED` containing the
+     failed unit name and date — greppable (`test -e
+     /var/lib/tls-renew/FAILED`) and survives reboots; cleared only by a
+     successful `deploy.sh` run, never by a renewal
+  3. `wall`s a one-line broadcast to logged-in consoles
+  4. optionally POSTs a short JSON message to a webhook when
+     `/etc/default/tls-cert-alert` defines `TLS_ALERT_WEBHOOK_URL`
+     (non-empty) and curl is installed — e.g. an ntfy.sh-style endpoint.
+     This is an operator-side extension point; no URL or secret is stored
+     in this repository. Skipped silently when unconfigured.
+- **monit check**: `monit-tls-cert.conf` (installed to
+  `/etc/monit/conf.d/tls-cert.conf`) runs the end-to-end verifier every
+  2 cycles and alerts on non-zero status:
+  `check program tls-cert-verify with path "/usr/local/sbin/tls-cert-verify"`.
+
+To test the OnFailure chain on the NAS:
+
+```bash
+systemctl start tls-cert-alert@tailscale-cert-renew.service
+```
+
+then check `journalctl -t tls-alert`, `/var/lib/tls-renew/FAILED` and the
+wall output, and remove the marker afterwards (`rm
+/var/lib/tls-renew/FAILED`) or re-run `deploy.sh`.
+
+**Mail delivery is currently broken on this host**: the postfix relay
+credential (SendGrid) is dead, so OMV's and monit's mail alerts do not
+arrive. The operator must fix the relay for mail delivery; journald, the
+marker file and `wall` work regardless.
+
 ## Verification
 
 `deploy.sh` installs the verifier to `/usr/local/sbin/tls-cert-verify`
@@ -128,3 +173,7 @@ Checks (exit code 0 = all passed):
 3. Revert the MinIO unit: remove the `-v .../certs` volume and
    `--certs-dir /certs` arguments, `systemctl daemon-reload && systemctl
    restart container-minio-app.service`
+4. Remove the failure alerting: `rm /etc/systemd/system/tls-cert-alert@.service
+   /usr/local/sbin/tls-cert-alert.sh /etc/monit/conf.d/tls-cert.conf
+   /var/lib/tls-renew/FAILED` followed by `systemctl daemon-reload &&
+   systemctl reload monit`

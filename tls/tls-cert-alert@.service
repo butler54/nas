@@ -1,0 +1,10 @@
+[Unit]
+Description=Alert that TLS certificate unit %i failed
+
+[Service]
+Type=oneshot
+# %i is the name of the failed unit, bound via
+# OnFailure=tls-cert-alert@%n.service (e.g. from tailscale-cert-renew.service).
+# The alert script is best-effort and always exits 0, so the alert itself
+# can never fail the OnFailure chain and mask the original failure.
+ExecStart=/usr/local/sbin/tls-cert-alert.sh %i
