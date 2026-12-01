@@ -15,13 +15,15 @@ Tailscale's built-in certificate authority integration, served for:
 systemd timer (weekly, randomized)
   └─ tls-cert-renew.sh
        ├─ tailscale cert nas.story-beta.ts.net   (no-op unless <30 days remain; 90-day LE certs)
-       ├─ if cert changed:
+       │    └─ sanity: SAN must include the hostname, ≥14 days remaining
+       ├─ if any end-state is stale (files, OMV DB, salt-rendered nginx cert, :443/:9000 served certs):
        │    ├─ install /etc/tailscale-certs/nas.story-beta.ts.net.{crt,key}      (root:root, key 0600)
        │    ├─ install /etc/tailscale-certs/minio/{public.crt,private.key}       (s3:users, key 0400)
        │    ├─ update OMV config DB object conf.system.certificate.ssl (in place, same UUID)
-       │    ├─ omv-salt deploy run certificates nginx   (renders cert files, graceful reload)
-       │    └─ systemctl restart container-minio-app    (~5s, only on actual renewal, ~every 60 days)
-       └─ verify served certificates; exit non-zero on failure (visible in journal/timers)
+       │    ├─ omv-salt deploy run certificates nginx   (renders cert files)
+       │    ├─ systemctl reload nginx                   (explicit, only if :443 still serves a stale cert)
+       │    └─ systemctl restart container-minio-app    (~5s, only if :9000 serves a stale cert)
+       └─ verify: served certs on :443/:9000/:9001 must match the staged fingerprint (identity, not just expiry)
 ```
 
 Design notes:
@@ -39,6 +41,15 @@ Design notes:
 - **Failure visibility**: the renewal runs as a oneshot systemd service; any
   failure marks the unit failed and is journald-visible
   (`systemctl list-units --state=failed`).
+- **Identity-based verification**: the renewal script's no-op decision and
+  its final verification compare the SHA-256 fingerprint *served* on
+  `:443`/`:9000`/`:9001` (plus the salt-rendered nginx cert file and the
+  MinIO cert files) against the staged certificate, so a failed salt deploy
+  or a missed nginx reload can never settle into a silent
+  "unchanged and fully installed" state. Because salt only reloads nginx
+  when its rendered files change, the script reloads nginx explicitly when
+  `:443` still serves a stale certificate, and dies (failing the unit) if
+  the reload does not take effect.
 
 ## Prerequisites
 
