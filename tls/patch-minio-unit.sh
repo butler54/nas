@@ -81,7 +81,7 @@ if expected_vol not in patched:
     # two-space string: OMV renders two spaces, but a unit that has been
     # patched and re-stripped, or rendered differently, may carry one.
     patched, n_subs = re.subn(
-        r'(":/data/"\s+)',
+        r'(":/data/\s+)',
         "\\1" + expected_vol.strip() + " ",
         patched,
         count=1,
