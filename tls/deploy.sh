@@ -3,7 +3,7 @@
 #
 # Runs on the NAS as root, from a checkout of this directory. Steps:
 #   1. Pre-flight checks (root, tooling, tailnet HTTPS capability)
-#   2. Patch the MinIO systemd unit to mount the certs dir (--certs-dir)
+#   2. Install + run the MinIO unit patcher (certs volume, --certs-dir)
 #   3. Install the renewal + verification scripts, the systemd
 #      service/timer, and the failure alerting (OnFailure alert script +
 #      template unit, monit check)
@@ -17,9 +17,8 @@
 set -euo pipefail
 
 TS_HOSTNAME="${TS_HOSTNAME:-nas.story-beta.ts.net}"
-CERT_ROOT="/etc/tailscale-certs"
-MINIO_CERT_DIR="${CERT_ROOT}/minio"
 MINIO_UNIT="/etc/systemd/system/container-minio-app.service"
+PATCHER_INSTALL_PATH="/usr/local/sbin/tls-patch-minio-unit"
 RENEW_INSTALL_PATH="/usr/local/sbin/tls-cert-renew.sh"
 VERIFY_INSTALL_PATH="/usr/local/sbin/tls-cert-verify"
 ALERT_INSTALL_PATH="/usr/local/sbin/tls-cert-alert.sh"
@@ -57,48 +56,15 @@ cp -a /etc/openmediavault/config.xml "$BACKUP"
 log "config DB backed up to ${BACKUP}"
 
 # ---------------------------------------------------------------------------
-# 2. Patch the MinIO unit (idempotent): mount the certs directory read-only
-#    and pass --certs-dir. The unit is standalone (unmanaged by OMV) since
-#    the OMV 8 migration, so editing it is safe.
+# 2. Patch the MinIO unit (idempotent): mount the certs directory and
+#    pass --certs-dir. The unit is standalone (unmanaged by OMV) since
+#    the OMV 8 migration, so editing it is safe. The patcher is a shared
+#    script (tls/patch-minio-unit.sh): renew.sh re-runs it weekly, so a
+#    unit regenerated without its TLS arguments self-heals instead of
+#    leaving a permanently failing renewal and an HTTP-only MinIO.
 # ---------------------------------------------------------------------------
-python3 - "$MINIO_UNIT" "$MINIO_CERT_DIR" <<'PY'
-import sys
-
-unit_path, certs_dir = sys.argv[1], sys.argv[2]
-with open(unit_path) as f:
-    original = f.read()
-
-expected_vol = " -v {}:/certs ".format(certs_dir)
-if expected_vol in original and "--certs-dir /certs" in original:
-    print("[deploy] minio unit already patched")
-    sys.exit(0)
-
-patched = original
-# Repair malformed variants written by earlier revisions of this script
-# (an escaped container path, or a read-only mount that MinIO rejects).
-patched = patched.replace(":\\/certs:ro", ":/certs")
-patched = patched.replace("{}:/certs:ro".format(certs_dir), "{}:/certs".format(certs_dir))
-if expected_vol not in patched:
-    patched = patched.replace('":/data/  ', '":/data/ ' + expected_vol.strip() + ' ', 1)
-    if expected_vol not in patched:
-        sys.exit("could not insert the certs volume into the minio unit; aborting")
-if "--certs-dir" not in patched:
-    patched = patched.replace('--console-address ":9001"',
-                              '--console-address ":9001" --certs-dir /certs', 1)
-    if "--certs-dir" not in patched:
-        sys.exit("could not add --certs-dir to the minio unit; aborting")
-
-with open(unit_path, "w") as f:
-    f.write(patched)
-print("[deploy] minio unit patched with certs volume and --certs-dir")
-PY
-# MinIO (2022 release) creates a CAs/ directory inside the certs dir at
-# startup; it must exist and be writable by the container user, and the
-# mount must NOT be read-only or MinIO exits with
-# "Unable to create certs CA directory at /certs/CAs".
-install -d -m 750 -o 994 -g 100 "$MINIO_CERT_DIR"
-install -d -m 750 -o 994 -g 100 "${MINIO_CERT_DIR}/CAs"
-systemctl daemon-reload
+install -m 700 "${SCRIPT_SRC_DIR}/patch-minio-unit.sh" "$PATCHER_INSTALL_PATH"
+"$PATCHER_INSTALL_PATH" || die "minio unit patcher failed (see message above)"
 log "minio unit patched (restart happens after the certificate is installed)"
 
 # ---------------------------------------------------------------------------

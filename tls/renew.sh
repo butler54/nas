@@ -14,7 +14,11 @@
 # single-flight (flock on /run/tls-cert-renew.lock; an overlapping run
 # exits 0), waits for real tailnet connectivity before doing anything,
 # and bounds every external call with `timeout(1)` so nothing can hang
-# the oneshot unit forever.
+# the oneshot unit forever. It also re-applies the MinIO unit TLS patch
+# (idempotent, via tls-patch-minio-unit) before fetching the
+# certificate, so a unit regenerated without its TLS arguments is
+# repaired instead of leaving a permanently failing renewal and an
+# HTTP-only MinIO.
 #
 # Installed by deploy.sh to /usr/local/sbin/tls-cert-renew.sh and invoked
 # weekly by tailscale-cert-renew.timer.
@@ -32,6 +36,7 @@ PRIMARY_KEY="${CERT_ROOT}/${TS_HOSTNAME}.key"
 OMV_CERT_MODEL="conf.system.certificate.ssl"
 CERT_COMMENT="Tailscale (Let's Encrypt) ${TS_HOSTNAME} - auto-renewed"
 MINIO_UNIT="container-minio-app.service"
+UNIT_PATCHER="/usr/local/sbin/tls-patch-minio-unit"
 STATE_DIR="/var/lib/tls-renew"
 LAST_FP_FILE="${STATE_DIR}/last-fp"
 # Renewal window: ask tailscale for at least this much remaining validity
@@ -87,6 +92,20 @@ wait_for_tailnet() {
 #    unit) forever.
 # ---------------------------------------------------------------------------
 wait_for_tailnet || die "tailscale never reached BackendState=Running within 120s; aborting without touching anything (is the tailnet connected?)"
+
+# ---------------------------------------------------------------------------
+# 1a. Self-heal the MinIO unit before any certificate work. If the unit
+#     was ever regenerated without its TLS arguments (plugin reinstall,
+#     restore from an OMV backup, a future OMV container manager), MinIO
+#     comes back HTTP-only and the restart logic in step 6 could never
+#     repair it — it would restart a plaintext MinIO and then die on the
+#     identity check, leaving a permanently failing renewal and a
+#     silently downgraded endpoint. Re-running the idempotent patcher
+#     here converts that into a one-run self-heal. A missing patcher
+#     means the deployment is incomplete — die, don't skip.
+# ---------------------------------------------------------------------------
+[ -x "$UNIT_PATCHER" ] || die "minio unit patcher missing: ${UNIT_PATCHER} (incomplete deployment? re-run deploy.sh)"
+"$UNIT_PATCHER" || die "minio unit patcher failed (see message above)"
 
 install -d -m 700 "$STAGING_DIR"
 cert_status=0
@@ -216,12 +235,9 @@ fi
 
 # ---------------------------------------------------------------------------
 # 3. Install primary copy (OMV/nginx reference these) and the MinIO copy.
-#    The MinIO container runs as uid 994 (user 's3'), gid 100 (users).
-#    The CAs/ directory must exist and be writable: MinIO creates it at
-#    startup and exits if it cannot.
+#    The MinIO certs dir + CAs/ (owned by the 's3' user, uid/gid resolved
+#    dynamically) were already created by the unit patcher in step 1a.
 # ---------------------------------------------------------------------------
-install -d -m 750 -o 994 -g 100 "$MINIO_CERT_DIR"
-install -d -m 750 -o 994 -g 100 "${MINIO_CERT_DIR}/CAs"
 
 if [ "$needs_install" -eq 1 ]; then
     log "installing new certificate"

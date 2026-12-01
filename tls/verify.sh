@@ -9,6 +9,7 @@
 #     matches the installed certificate, its key is root-only, and the
 #     nginx and MinIO key/certificate pairs match
 #   - the MinIO unit still carries --certs-dir /certs and the certs volume
+#     (and the self-heal patcher that re-applies them is installed)
 #   - nginx (:443), MinIO (:9000) and MinIO console (:9001) serve the
 #     installed certificate (identity, not just expiry), for
 #     nas.story-beta.ts.net, issued by Let's Encrypt, with at least
@@ -223,6 +224,7 @@ case "$svc_result" in
         ;;
 esac
 check "renewal script is installed" test -x /usr/local/sbin/tls-cert-renew.sh
+check "minio unit patcher is installed" test -x /usr/local/sbin/tls-patch-minio-unit
 
 echo "== health endpoints over HTTPS =="
 check "OMV web UI responds (HTTP 200/302)" sh -c "curl -s -o /dev/null -w '%{http_code}' https://${TS_HOSTNAME}/ | grep -qE '^(200|302)$'"
