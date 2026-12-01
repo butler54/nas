@@ -89,13 +89,35 @@ systemctl start tailscale-cert-renew.service
 
 ## Verification
 
+`deploy.sh` installs the verifier to `/usr/local/sbin/tls-cert-verify`
+(mode 700) and runs it as its final deployment step. Re-run it any time
+on the NAS:
+
 ```bash
-./verify.sh
+/usr/local/sbin/tls-cert-verify
 ```
 
-Checks certificate files and permissions, the served certificate chain on
-`:443`, `:9000`, `:9001` (hostname match, Let's Encrypt issuer, ≥21 days
-remaining), the renewal timer state, and service health endpoints.
+Checks (exit code 0 = all passed):
+
+- certificate files exist with sane permissions; the permission logic is
+  octal-aware (a MinIO key with mode 0444 is correctly rejected as
+  world-readable, not mistaken for 444 < 644)
+- the served certificates on `:443`, `:9000`, `:9001` match the installed
+  certificate's SHA-256 fingerprint — identity, not just expiry — so a
+  stale-cert-forever state (e.g. a missed nginx reload or salt deploy)
+  is caught; they must also cover `nas.story-beta.ts.net`, be issued by
+  Let's Encrypt, and have ≥21 days remaining
+- nginx's actual credential files: the salt-rendered certificate named by
+  `ssl_certificate` in `/etc/nginx/sites-enabled/openmediavault-webgui`
+  matches the installed certificate, its key is root-only (no group or
+  world access), and the key↔certificate pairs match (public-key
+  comparison) for both nginx and MinIO
+- the MinIO unit (`/etc/systemd/system/container-minio-app.service`)
+  still carries `--certs-dir /certs` and the certs volume
+- the OMV config DB object matches the installed certificate
+- the renewal timer is active **and** enabled; the renewal service is not
+  in a failed state and its last result is `success`
+- service health endpoints respond over HTTPS
 
 ## Rollback
 
