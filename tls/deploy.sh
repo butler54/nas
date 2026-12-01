@@ -67,7 +67,7 @@ if "--certs-dir" in original:
     print("[deploy] minio unit already patched")
     sys.exit(0)
 
-patched = original.replace('":/data/  ', '":/data/ -v {}:\/certs:ro '.format(certs_dir), 1)
+patched = original.replace('":/data/  ', '":/data/ -v {}:/certs:ro '.format(certs_dir), 1)
 if patched == original:
     sys.exit("could not locate the data volume mount in the minio unit; aborting")
 patched = patched.replace('--console-address ":9001"',

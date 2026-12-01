@@ -71,20 +71,18 @@ install -m 400 -o 994 -g 100 "${STAGING_DIR}/server.key" "${MINIO_CERT_DIR}/priv
 #    nginx's existing ssl_certificate references stay valid), then run the
 #    targeted salt deploy that renders the cert files and reloads nginx.
 # ---------------------------------------------------------------------------
-python3 - "$PRIMARY_CRT" "$PRIMARY_KEY" "$CERT_COMMENT" <<'PY' | omv-confdbadm update "$OMV_CERT_MODEL" -
+python3 - "$PRIMARY_CRT" "$PRIMARY_KEY" "$CERT_COMMENT" "$OMV_CERT_MODEL" <<'PY' | omv-confdbadm update "$OMV_CERT_MODEL" -
 import json
 import subprocess
 import sys
 
-crt_path, key_path, comment = sys.argv[1:4]
+crt_path, key_path, comment, model = sys.argv[1:5]
 with open(crt_path) as f:
     crt = f.read()
 with open(key_path) as f:
     key = f.read()
 
-objs = json.loads(
-    subprocess.check_output(["omv-confdbadm", "read", "conf.service.certificate.ssl"])
-)
+objs = json.loads(subprocess.check_output(["omv-confdbadm", "read", model]))
 if not objs:
     sys.exit("no certificate object found in OMV config DB; refusing to create one blindly")
 obj = objs[0]
