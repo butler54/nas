@@ -9,6 +9,17 @@ Tailscale's built-in certificate authority integration, served for:
 | MinIO S3 API | `https://nas.story-beta.ts.net:9000` | MinIO (`--certs-dir`) |
 | MinIO console | `https://nas.story-beta.ts.net:9001` | MinIO (`--certs-dir`) |
 
+The web UI is HTTPS-only via redirect (finding #13): nginx keeps its `:80`
+listener, but `deploy.sh` enables OMV's own "force SSL" setting — the
+`forcessl` boolean in the `conf.system.webadmin` config DB object — and
+salt-deploys nginx, so plain-HTTP requests are answered with a `301` to
+the `https://` URL instead of a cleartext `200`. OMV admin credentials can
+no longer be posted in plaintext on the LAN or over Tailscale. Setting the
+OMV flag (rather than hand-editing the salt-rendered nginx site) means the
+redirect survives OMV GUI "apply" operations; if the
+`conf.system.webadmin` model cannot be read, deploy logs a warning and
+skips this step instead of failing.
+
 ## How it works
 
 ```
@@ -210,11 +221,16 @@ Run on the NAS as root from a checkout of this directory:
 ./deploy.sh
 ```
 
-Idempotent: safe to re-run. See `deploy.sh --help`-style header for
+Idempotent: safe to re-run. See the comment header in `deploy.sh` for
 environment overrides (`TS_HOSTNAME`).
 
 Notes on per-run side effects:
 
+- the run enables OMV's "force SSL" (`forcessl` in
+  `conf.system.webadmin`) and salt-deploys nginx, so plain `:80` requests
+  are redirected (301) to https; already set on a re-run means a no-op,
+  and an unreadable `conf.system.webadmin` model is a warning + skip, not
+  a failure
 - each run takes a fresh config DB backup at
   `/root/config.xml.pre-tls-<timestamp>` (it contains a TLS private
   key) and then prunes older `config.xml.pre-tls-*` backups, keeping
@@ -328,6 +344,27 @@ Checks (exit code 0 = all passed):
 - the renewal timer is active **and** enabled; the renewal service is not
   in a failed state and its last result is `success`
 - service health endpoints respond over HTTPS
+- the web UI's plain `:80` listener redirects to https: a request to
+  `http://127.0.0.1/` must answer 301 (or 308), never a cleartext 200 —
+  the UI is HTTPS-only via redirect (finding #13)
+
+### Verify (21 days) vs renew (30-day request / 14-day floor): deliberate
+
+The relationship between verify's `MIN_DAYS_REMAINING=21` and renewal's
+`RENEW_AT_DAYS=30` request / `MIN_DAYS_REMAINING=14` install floor is
+designed, not a bug. Every weekly renewal asks `tailscale cert` for at
+least 30 days of remaining validity (`--min-validity 720h`), and Let's
+Encrypt certificates are valid for 90 days, so a healthy deployment is
+reissued a fresh certificate as soon as the cached one ages below the
+30-day request — the served certificate keeps roughly a month or more of
+life even allowing for weekly-run drift. Verify's 21-day floor sits just
+under that healthy minimum and above renewal's own 14-day
+refuse-to-install floor: if the served certificate has aged past 21 days,
+the weekly renewal has already been failing to issue a fresh certificate
+for weeks, so verify — and with it the monit check — alerts before the
+renewal's 14-day hard floor trips and long before actual expiry. In
+other words, verify failing on days-remaining while renewal still reports
+margin is intentional early warning, not an inconsistency.
 
 ## Rollback
 
@@ -337,7 +374,9 @@ Checks (exit code 0 = all passed):
    followed by `omv-salt deploy run certificates nginx`
 3. Revert the MinIO unit: remove the `-v .../certs:ro` volume and
    `--certs-dir /certs` arguments, `systemctl daemon-reload && systemctl
-   restart container-minio-app.service`. (If MinIO ever fails to start
+   restart container-minio-app.service`. Note: steps 1–2 do not revert
+   MinIO — it keeps serving TLS until the certs volume is removed here,
+   after which it is HTTP-only. (If MinIO ever fails to start
    with "Unable to create certs CA directory at /certs/CAs" under the
    read-only mount, `CAs/` was lost — re-run `tls-patch-minio-unit` to
    recreate it; dropping `:ro` back to a read-write mount is the
