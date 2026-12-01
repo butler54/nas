@@ -24,15 +24,19 @@ systemd timer (weekly, randomized)
        │    (requests ≥ RENEW_AT_DAYS=30 of remaining validity, so a cached cert
        │     ageing past 30 days forces a fresh issuance; 90-day LE certs — the
        │     renewal window is pinned by the script, not daemon internals)
-       │    └─ sanity: SAN must include the hostname, ≥14 days remaining (MIN_DAYS_REMAINING)
+       │    └─ sanity: SAN must include the hostname, staged key must match
+       │       the staged cert (public-key comparison), ≥14 days remaining (MIN_DAYS_REMAINING)
        ├─ progress check (every run, before the no-op exit): if the staged cert is
        │    unchanged from the last recorded fingerprint (/var/lib/tls-renew/last-fp)
        │    AND has <30 days left, fail loudly — tailscale returned the cached cert
        │    despite the --min-validity request, so the issuance path may be broken
        │    (tailnet HTTPS disabled, ACL/account change) and a no-op would be a lie
+       ├─ pin the OMV DB object's uuid from nginx's own ssl_certificate line
+       │    (/etc/ssl/certs/openmediavault-<uuid>.crt) — never objs[0]
        ├─ if any end-state is stale (files, OMV DB, salt-rendered nginx cert, :443/:9000 served certs):
        │    ├─ install /etc/tailscale-certs/nas.story-beta.ts.net.{crt,key}      (root:root, key 0600)
        │    ├─ install /etc/tailscale-certs/minio/{public.crt,private.key}       (s3:users, key 0400)
+       │    │    (all four written as .new siblings first, then renamed into place)
        │    ├─ update OMV config DB object conf.system.certificate.ssl (in place, same UUID)
        │    ├─ omv-salt deploy run certificates nginx   (renders cert files)
        │    ├─ systemctl reload nginx                   (explicit, only if :443 still serves a stale cert)
@@ -49,6 +53,31 @@ Design notes:
   GUI "apply" operations. The existing certificate object (UUID
   `f010e2b6-b710-424c-9e68-350a878eedd4`) is updated in place so nginx's
   existing `ssl_certificate` references remain valid.
+- **Key↔certificate pair validation** (finding #6): before anything is
+  touched, the staged key must belong to the staged certificate — the
+  public keys are compared (`openssl x509 -pubkey` vs `openssl pkey
+  -pubout`) and a mismatch aborts the run. A new certificate installed
+  over an old key is a pair nginx cannot load; after the DB is updated
+  from that mismatched pair and the host reboots, nginx cannot start at
+  all. `verify.sh` applies the same pair check to the installed nginx
+  and MinIO pairs.
+- **Atomic install** (finding #6): all four destinations (primary
+  cert/key, MinIO cert/key) are written as `.new` siblings first; only
+  when every write has succeeded are they renamed into place. `rename(2)`
+  is atomic, so an interrupted run or ENOSPC on the SD-card rootfs can
+  never leave a half-updated pair on disk — the previous pair survives
+  intact until the moment both replacements are certain to happen.
+- **UUID pinning, not positional selection** (finding #7): the OMV config
+  DB object is selected by the UUID nginx itself references — parsed at
+  runtime from `ssl_certificate` in the webgui site config, whose
+  salt-rendered filename is
+  `/etc/ssl/certs/openmediavault-<uuid>.crt` — in both `renew.sh` and
+  `verify.sh`, never `objs[0]`. If a second certificate object ever
+  exists in the DB (GUI import, upgrade, restore), renewal fails loudly
+  instead of overwriting an unrelated object while nginx keeps serving
+  an untouched one; deriving the uuid from nginx's own reference means
+  the two can never drift. An empty DB certificate field counts as
+  differing, never as a trivial match (finding #22).
 - **No secrets in this repository.** The MinIO systemd unit (which contains
   credentials) is patched in place on the NAS by `tls-patch-minio-unit.sh`
   (installed as `/usr/local/sbin/tls-patch-minio-unit`); only the patch
@@ -255,7 +284,9 @@ Checks (exit code 0 = all passed):
 - the MinIO unit (`/etc/systemd/system/container-minio-app.service`)
   still carries `--certs-dir /certs` and the certs volume, and the
   self-heal patcher (`/usr/local/sbin/tls-patch-minio-unit`) is installed
-- the OMV config DB object matches the installed certificate
+- the OMV config DB object — selected by the uuid nginx references, never
+  positionally — matches the installed certificate; an empty DB certificate
+  field counts as differing, not as a trivial match
 - the renewal timer is active **and** enabled; the renewal service is not
   in a failed state and its last result is `success`
 - service health endpoints respond over HTTPS

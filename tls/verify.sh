@@ -14,7 +14,10 @@
 #     installed certificate (identity, not just expiry), for
 #     nas.story-beta.ts.net, issued by Let's Encrypt, with at least
 #     MIN_DAYS_REMAINING days left
-#   - the OMV config DB object matches the installed certificate
+#   - the OMV config DB object matches the installed certificate; the
+#     object is selected by the uuid nginx references (never
+#     positionally), and an empty DB certificate field counts as
+#     differing, not as a trivial match
 #   - the renewal timer is active and enabled; the renewal service is not
 #     failed and its last result is success
 #   - service health endpoints respond over HTTPS
@@ -88,6 +91,17 @@ echo "== nginx credential files =="
 # OMV config DB (/etc/ssl/certs/openmediavault-<uuid>.crt) and its key.
 salt_crt="$(awk '$1 == "ssl_certificate" {print $2; exit}' "$NGINX_SITE_CONF" 2>/dev/null | tr -d ';' || true)"
 salt_key="$(awk '$1 == "ssl_certificate_key" {print $2; exit}' "$NGINX_SITE_CONF" 2>/dev/null | tr -d ';' || true)"
+# The OMV config DB object is identified by the uuid nginx references (the
+# salt-rendered filename is /etc/ssl/certs/openmediavault-<uuid>.crt). The
+# DB-consistency check below selects the object by this uuid — never
+# positionally — so it can never compare against the wrong object if a
+# second certificate ever exists in the DB.
+OMV_CERT_UUID=""
+if [ -n "$salt_crt" ]; then
+    OMV_CERT_UUID="$(basename "$salt_crt")"
+    OMV_CERT_UUID="${OMV_CERT_UUID%.crt}"
+    OMV_CERT_UUID="${OMV_CERT_UUID#openmediavault-}"
+fi
 if [ -z "$salt_crt" ]; then
     fail "nginx site config names no ssl_certificate (${NGINX_SITE_CONF})"
 else
@@ -195,13 +209,29 @@ done
 
 echo "== OMV config DB consistency =="
 if command -v omv-confdbadm >/dev/null 2>&1; then
-    if omv-confdbadm read conf.system.certificate.ssl 2>/dev/null | python3 -c "
+    if [ -z "$OMV_CERT_UUID" ]; then
+        fail "cannot determine the OMV certificate uuid nginx references (no ssl_certificate parsed above)"
+    elif omv-confdbadm read conf.system.certificate.ssl 2>/dev/null | python3 -c "
 import json, sys
-obj = json.load(sys.stdin)[0]
-with open('${PRIMARY_CRT}') as f:
+want_uuid, crt_path = sys.argv[1], sys.argv[2]
+objs = json.load(sys.stdin)
+obj = next((o for o in objs if o.get('uuid') == want_uuid), None)
+if obj is None:
+    sys.exit(1)
+db_cert = (obj.get('certificate') or '').strip()
+# An empty DB certificate field must count as differing: '' in disk is
+# true for any installed certificate, so a trivial match would mask a
+# wiped DB field as consistent.
+if not db_cert:
+    sys.exit(1)
+with open(crt_path) as f:
     disk = f.read()
-sys.exit(0 if obj['certificate'].strip() in disk or disk.strip() in obj['certificate'].strip() else 1)
-"; then ok "OMV DB object matches installed certificate"; else fail "OMV DB object differs from installed certificate"; fi
+sys.exit(0 if db_cert in disk or disk.strip() in db_cert else 1)
+" "$OMV_CERT_UUID" "$PRIMARY_CRT"; then
+        ok "OMV DB object (uuid ${OMV_CERT_UUID}) matches installed certificate"
+    else
+        fail "OMV DB object differs from installed certificate (uuid ${OMV_CERT_UUID})"
+    fi
 else
     note "omv-confdbadm unavailable; skipping"
 fi
