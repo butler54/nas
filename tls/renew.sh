@@ -10,13 +10,17 @@
 # must equal the staged fingerprint), not just expiry-based. Renewal
 # timing is pinned via `tailscale cert --min-validity`, and an unchanged
 # cert ageing inside the renewal window fails the run (broken-issuance
-# detector) instead of passing as a healthy no-op.
+# detector) instead of passing as a healthy no-op. The script is
+# single-flight (flock on /run/tls-cert-renew.lock; an overlapping run
+# exits 0), waits for real tailnet connectivity before doing anything,
+# and bounds every external call with `timeout(1)` so nothing can hang
+# the oneshot unit forever.
 #
 # Installed by deploy.sh to /usr/local/sbin/tls-cert-renew.sh and invoked
 # weekly by tailscale-cert-renew.timer.
 #
-# Exit codes: 0 = success (renewed or no change), 1 = failure (unit fails,
-# visible via systemctl/journald).
+# Exit codes: 0 = success (renewed, no change, or another run is active),
+# 1 = failure (unit fails, visible via systemctl/journald).
 set -euo pipefail
 
 TS_HOSTNAME="${TS_HOSTNAME:-nas.story-beta.ts.net}"
@@ -45,7 +49,32 @@ die() { printf '[tls-renew] ERROR: %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "must run as root"
 
+# Single-flight lock: a manual `systemctl start tailscale-cert-renew.service`
+# can overlap a timer firing, and both would write the staging files
+# concurrently. The loser exits 0 — a concurrent healthy run is not a
+# failure, so no alert fires and systemd's Restart logic stays quiet.
+exec 9>/run/tls-cert-renew.lock
+flock -n 9 || { log "another renewal run is active; exiting"; exit 0; }
+
 fingerprint() { openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2; }
+
+# `tailscale status --peers=false` only proves the daemon answers — it
+# returns 0 in Starting/NeedsLogin states, and After=tailscaled.service
+# orders against process start, not tailnet connectivity. Wait for real
+# connectivity instead: BackendState must be Running. Bounded so the
+# Persistent=true boot catch-up run cannot hang here or race a
+# not-yet-connected tailnet and burn the week's only attempt.
+wait_for_tailnet() {
+    local _
+    for _ in $(seq 1 24); do
+        if timeout 10 tailscale status --json 2>/dev/null \
+                | grep -q '"BackendState": *"Running"'; then
+            return 0
+        fi
+        sleep 5
+    done
+    return 1
+}
 
 # ---------------------------------------------------------------------------
 # 1. Fetch the current certificate into staging. `--min-validity` pins the
@@ -53,15 +82,23 @@ fingerprint() { openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null | 
 #    RENEW_AT_DAYS of remaining life, so a cached-but-ageing cert forces a
 #    fresh issuance rather than relying on daemon-side cache defaults.
 #    Weekly runs stay safe and within Let's Encrypt rate limits.
+#    External calls are wrapped in `timeout` so a wedged tailscaled or a
+#    half-open TLS listener cannot hang the run (and with it the oneshot
+#    unit) forever.
 # ---------------------------------------------------------------------------
-tailscale status --peers=false >/dev/null 2>&1 || die "tailscaled is not healthy; aborting without touching anything"
+wait_for_tailnet || die "tailscale never reached BackendState=Running within 120s; aborting without touching anything (is the tailnet connected?)"
 
 install -d -m 700 "$STAGING_DIR"
-if ! tailscale cert --cert-file "${STAGING_DIR}/server.crt" \
+cert_status=0
+timeout 300 tailscale cert --cert-file "${STAGING_DIR}/server.crt" \
                     --key-file "${STAGING_DIR}/server.key" \
                     --min-validity "$((RENEW_AT_DAYS * 24))h" \
-                    "$TS_HOSTNAME"; then
-    die "tailscale cert failed (is HTTPS enabled for the tailnet?)"
+                    "$TS_HOSTNAME" || cert_status=$?
+if [ "$cert_status" -ne 0 ]; then
+    if [ "$cert_status" -eq 124 ]; then
+        die "tailscale cert timed out after 300s (wedged tailscaled?)"
+    fi
+    die "tailscale cert failed with status ${cert_status} (is HTTPS enabled for the tailnet?)"
 fi
 
 openssl x509 -in "${STAGING_DIR}/server.crt" -noout -checkend $((MIN_DAYS_REMAINING * 86400)) \
@@ -156,8 +193,11 @@ if [ ! -f "${MINIO_CERT_DIR}/public.crt" ] || [ "$(fingerprint "${MINIO_CERT_DIR
     log "minio certificate file differs from staged (or missing)"
 fi
 
+# Bounded probe: a half-open listener must not hang the run, so the
+# s_client call is wrapped in `timeout 30`. On timeout the fingerprint
+# comes back empty, which the callers treat as a mismatch (fail loudly).
 served_fp() {
-    echo | openssl s_client -connect "127.0.0.1:$1" -servername "$TS_HOSTNAME" 2>/dev/null \
+    echo | timeout 30 openssl s_client -connect "127.0.0.1:$1" -servername "$TS_HOSTNAME" 2>/dev/null \
         | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2
 }
 if [ "$(served_fp 9000)" != "$STAGED_FP" ]; then
@@ -268,9 +308,10 @@ for port in 443 9000 9001; do
     if [ "$(served_fp "$port")" != "$STAGED_FP" ]; then
         die "port ${port} is not serving the staged certificate (identity mismatch)"
     fi
-    echo | openssl s_client -connect "127.0.0.1:${port}" -servername "$TS_HOSTNAME" 2>/dev/null \
-        | openssl x509 -noout -checkend $((MIN_DAYS_REMAINING * 86400)) \
-        || die "port ${port} is serving a certificate expiring within ${MIN_DAYS_REMAINING} days"
+    probe_status=0
+    echo | timeout 30 openssl s_client -connect "127.0.0.1:${port}" -servername "$TS_HOSTNAME" 2>/dev/null \
+        | openssl x509 -noout -checkend $((MIN_DAYS_REMAINING * 86400)) || probe_status=$?
+    [ "$probe_status" -eq 0 ] || die "port ${port}: certificate check failed (status ${probe_status}; expiring within ${MIN_DAYS_REMAINING} days, or the TLS probe timed out)"
 done
 log "verified certificate identity and expiry on :443, :9000, :9001"
 log "renewal complete"

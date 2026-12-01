@@ -14,7 +14,9 @@ Tailscale's built-in certificate authority integration, served for:
 ```
 systemd timer (weekly, randomized)
   └─ tls-cert-renew.sh
-       ├─ tailscale cert nas.story-beta.ts.net --min-validity=720h
+       ├─ single-flight: flock /run/tls-cert-renew.lock (overlapping run exits 0)
+       ├─ wait for real tailnet connectivity: BackendState=Running (≤24×5s)
+       ├─ tailscale cert nas.story-beta.ts.net --min-validity=720h   (timeout 300s)
        │    (requests ≥ RENEW_AT_DAYS=30 of remaining validity, so a cached cert
        │     ageing past 30 days forces a fresh issuance; 90-day LE certs — the
        │     renewal window is pinned by the script, not daemon internals)
@@ -68,6 +70,35 @@ Design notes:
   a host (no state file) only records the fingerprint. Days-remaining is
   logged on every run, so `journalctl -u tailscale-cert-renew.service` is
   a usable timeline of the renewal window.
+- **Bounded runtime — no infinite hangs**: every external call is wrapped
+  in `timeout(1)` (`tailscale cert` at 300s, each `openssl s_client` probe
+  at 30s, the readiness poll at 10s), and the unit sets
+  `TimeoutStartSec=600`. Previously the oneshot had no timeout, so a
+  wedged `tailscale cert` or half-open TLS listener left the unit active
+  forever — and while active, systemd will not start a second instance,
+  so every subsequent timer firing was a no-op and the certificate
+  silently aged out. A `tailscale cert` timeout is reported distinctly
+  (exit 124) in the failure message.
+- **Single-flight lock**: the script opens
+  `/run/tls-cert-renew.lock` and takes a non-blocking `flock` before doing
+  anything. A manual `systemctl start tailscale-cert-renew.service` that
+  overlaps a timer firing loses the race and exits 0 — a concurrent
+  healthy run is not a failure, so no alert fires.
+- **Readiness gate + hourly retry**: `tailscale status --peers=false`
+  only proves the daemon answers (it returns 0 in `Starting`/
+  `NeedsLogin`), and `After=tailscaled.service` orders against process
+  start, not tailnet connectivity. The script instead waits (up to
+  24 × 5s) for `BackendState: Running` via `tailscale status --json`
+  before touching anything, and dies with a clear message if the tailnet
+  never connects. The unit also carries `Restart=on-failure` /
+  `RestartSec=1h` / `StartLimitIntervalSec=0`, so a failed weekly attempt
+  (e.g. the `Persistent=true` boot catch-up racing a not-yet-connected
+  tailnet) retries hourly instead of waiting a week.
+- **Unit hardening**: the renewal unit (a root oneshot that handles
+  private keys) sets `NoNewPrivileges=`, `PrivateTmp=`, `ProtectHome=`,
+  `RestrictSUIDSGID=`, `UMask=0077` and `MemoryMax=512M`. Stronger
+  sandboxing (`ProtectSystem` etc.) is deliberately not used — the
+  script writes `/etc` and `/var/lib` and calls `systemctl`/`omv-salt`.
 - **Identity-based verification**: the renewal script's no-op decision and
   its final verification compare the SHA-256 fingerprint *served* on
   `:443`/`:9000`/`:9001` (plus the salt-rendered nginx cert file and the
