@@ -17,9 +17,9 @@ systemd timer (weekly, randomized)
        ├─ single-flight: flock /run/tls-cert-renew.lock (overlapping run exits 0)
        ├─ wait for real tailnet connectivity: BackendState=Running (≤24×5s)
        ├─ tls-patch-minio-unit (self-heal): re-apply the MinIO unit TLS
-       │    patch (certs volume + --certs-dir) if the unit was regenerated
-       │    without them — before any restart logic runs, so MinIO can
-       │    never come back HTTP-only with renewal failing forever
+       │    patch (read-only certs volume + --certs-dir) if the unit was
+       │    regenerated without them — before any restart logic runs, so
+       │    MinIO can never come back HTTP-only with renewal failing forever
        ├─ tailscale cert nas.story-beta.ts.net --min-validity=720h   (timeout 300s)
        │    (requests ≥ RENEW_AT_DAYS=30 of remaining validity, so a cached cert
        │     ageing past 30 days forces a fresh issuance; 90-day LE certs — the
@@ -36,6 +36,7 @@ systemd timer (weekly, randomized)
        ├─ if any end-state is stale (files, OMV DB, salt-rendered nginx cert, :443/:9000 served certs):
        │    ├─ install /etc/tailscale-certs/nas.story-beta.ts.net.{crt,key}      (root:root, key 0600)
        │    ├─ install /etc/tailscale-certs/minio/{public.crt,private.key}       (s3:users, key 0400)
+       │    │    (dir itself root:users 0755, only CAs/ is s3-owned; mounted :ro — finding #9)
        │    │    (all four written as .new siblings first, then renamed into place)
        │    ├─ update OMV config DB object conf.system.certificate.ssl (in place, same UUID)
        │    ├─ omv-salt deploy run certificates nginx   (renders cert files)
@@ -92,14 +93,14 @@ Design notes:
   `tls/patch-minio-unit.sh` (installed by `deploy.sh` as
   `/usr/local/sbin/tls-patch-minio-unit`, mode 700) owns the TLS
   arguments: it idempotently ensures the `-v
-  /etc/tailscale-certs/minio:/certs` volume and `--certs-dir /certs`
-  are present (including repairing malformed variants from earlier
-  revisions), creates the certs dir + `CAs/` with the `s3` user's
-  uid/gid resolved dynamically *before* patching, and never prints the
-  unit contents (ExecStart contains credentials). Both `deploy.sh` and
-  `renew.sh` run it; the weekly renewal re-patch is what makes a
-  regenerated unit self-healing — without it, a regenerated unit would
-  come back HTTP-only, the renewal's restart logic could never repair
+  /etc/tailscale-certs/minio:/certs:ro` (read-only) volume and
+  `--certs-dir /certs` are present (including repairing malformed
+  variants from earlier revisions), creates the certs dir layout with
+  the `s3` user's uid/gid resolved dynamically *before* patching, and
+  never prints the unit contents (ExecStart contains credentials).
+  Both `deploy.sh` and `renew.sh` run it; the weekly renewal re-patch is
+  what makes a regenerated unit self-healing — without it, a regenerated
+  unit would come back HTTP-only, the renewal's restart logic could never repair
   it, and every subsequent renewal would fail on the identity check
   while MinIO silently served plaintext. `verify.sh` asserts the unit
   still carries both arguments and that the patcher is installed
@@ -108,6 +109,28 @@ Design notes:
   container manager appears), the patcher will keep re-adding the TLS
   arguments over OMV's writes — reconcile the two manually instead of
   relying on that fight.
+- **Read-only certs mount + root-owned certs dir (finding #9)**: the
+  MinIO certs volume is mounted `:ro`, and
+  `/etc/tailscale-certs/minio` is `root:users` 0755 — only `CAs/`
+  inside it is owned by the MinIO user (0750; the one subtree MinIO
+  writes, for client-CA files). Anything running as the MinIO uid
+  (the internet-adjacent S3 server) can therefore neither mutate its
+  own served certificate nor write arbitrary files into the certs
+  dir. `:ro` is safe because the historical failure ("Unable to
+  create certs CA directory at /certs/CAs: read-only file system",
+  MinIO 2022) was `os.MkdirAll` on a **non-existent** directory —
+  `MkdirAll` succeeds without writing when the directory already
+  exists, and the patcher pre-creates `CAs/`. The patcher creates the
+  parent with `install -d` *without* `-o/-g` (ownership is set only
+  at creation, so an existing dir is never re-chowned and manual
+  tightening survives weekly re-runs), enforces modes with an
+  idempotent `chmod`, and carries a one-time migration that chowns a
+  parent still owned by the MinIO user (earlier revisions) back to
+  `root:users`. On-NAS verification after MinIO restarts:
+  `podman logs minio-app` must NOT show the "Unable to create certs
+  CA directory" error — a clean start proves the read-only mount
+  holds. `verify.sh` asserts both the `:ro` mount and that the certs
+  dir is not owned by the MinIO user.
 - **Failure visibility**: the renewal runs as a oneshot systemd service; any
   failure marks the unit failed (journald/systemd-visible) and triggers the
   `OnFailure=` alert chain — see "Failure visibility / alerting" below.
@@ -282,8 +305,10 @@ Checks (exit code 0 = all passed):
   world access), and the key↔certificate pairs match (public-key
   comparison) for both nginx and MinIO
 - the MinIO unit (`/etc/systemd/system/container-minio-app.service`)
-  still carries `--certs-dir /certs` and the certs volume, and the
-  self-heal patcher (`/usr/local/sbin/tls-patch-minio-unit`) is installed
+  still carries `--certs-dir /certs` and the read-only certs volume
+  (`-v ...:/certs:ro`), the certs dir is **not** owned by the MinIO
+  user (finding #9), and the self-heal patcher
+  (`/usr/local/sbin/tls-patch-minio-unit`) is installed
 - the OMV config DB object — selected by the uuid nginx references, never
   positionally — matches the installed certificate; an empty DB certificate
   field counts as differing, not as a trivial match
@@ -297,9 +322,13 @@ Checks (exit code 0 = all passed):
 2. Restore OMV config DB from the pre-deploy backup:
    `cp /root/config.xml.pre-tls-YYYYMMDD /etc/openmediavault/config.xml`
    followed by `omv-salt deploy run certificates nginx`
-3. Revert the MinIO unit: remove the `-v .../certs` volume and
+3. Revert the MinIO unit: remove the `-v .../certs:ro` volume and
    `--certs-dir /certs` arguments, `systemctl daemon-reload && systemctl
-   restart container-minio-app.service`
+   restart container-minio-app.service`. (If MinIO ever fails to start
+   with "Unable to create certs CA directory at /certs/CAs" under the
+   read-only mount, `CAs/` was lost — re-run `tls-patch-minio-unit` to
+   recreate it; dropping `:ro` back to a read-write mount is the
+   last-resort rollback only.)
 4. Remove the failure alerting: `rm /etc/systemd/system/tls-cert-alert@.service
    /usr/local/sbin/tls-cert-alert.sh /usr/local/sbin/tls-patch-minio-unit
    /etc/monit/conf.d/tls-cert.conf
