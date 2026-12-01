@@ -14,8 +14,16 @@ Tailscale's built-in certificate authority integration, served for:
 ```
 systemd timer (weekly, randomized)
   └─ tls-cert-renew.sh
-       ├─ tailscale cert nas.story-beta.ts.net   (no-op unless <30 days remain; 90-day LE certs)
-       │    └─ sanity: SAN must include the hostname, ≥14 days remaining
+       ├─ tailscale cert nas.story-beta.ts.net --min-validity=720h
+       │    (requests ≥ RENEW_AT_DAYS=30 of remaining validity, so a cached cert
+       │     ageing past 30 days forces a fresh issuance; 90-day LE certs — the
+       │     renewal window is pinned by the script, not daemon internals)
+       │    └─ sanity: SAN must include the hostname, ≥14 days remaining (MIN_DAYS_REMAINING)
+       ├─ progress check (every run, before the no-op exit): if the staged cert is
+       │    unchanged from the last recorded fingerprint (/var/lib/tls-renew/last-fp)
+       │    AND has <30 days left, fail loudly — tailscale returned the cached cert
+       │    despite the --min-validity request, so the issuance path may be broken
+       │    (tailnet HTTPS disabled, ACL/account change) and a no-op would be a lie
        ├─ if any end-state is stale (files, OMV DB, salt-rendered nginx cert, :443/:9000 served certs):
        │    ├─ install /etc/tailscale-certs/nas.story-beta.ts.net.{crt,key}      (root:root, key 0600)
        │    ├─ install /etc/tailscale-certs/minio/{public.crt,private.key}       (s3:users, key 0400)
@@ -41,6 +49,25 @@ Design notes:
 - **Failure visibility**: the renewal runs as a oneshot systemd service; any
   failure marks the unit failed (journald/systemd-visible) and triggers the
   `OnFailure=` alert chain — see "Failure visibility / alerting" below.
+- **Pinned renewal window, two thresholds**: `tailscale cert` is invoked
+  with `--min-validity 720h` (`RENEW_AT_DAYS=30`), so the daemon must
+  return a certificate with at least 30 days of life instead of any
+  unexpired cached cert — the renewal window is defined by this script,
+  not undocumented daemon internals. `MIN_DAYS_REMAINING=14` is the
+  separate refuse-to-install floor: a staged cert with less than 14 days
+  remaining is never installed. With a weekly timer that leaves one
+  attempt of margin between the two.
+- **Broken-issuance detection (progress check)**: the script records the
+  staged certificate's fingerprint in `/var/lib/tls-renew/last-fp` and,
+  on every run (including no-ops, before the no-op exit), compares it
+  with the staged cert's days-remaining. If the fingerprint is unchanged
+  *and* fewer than `RENEW_AT_DAYS` remain, `tailscale cert` returned the
+  cached cert despite the validity request — the issuance path may be
+  broken (tailnet HTTPS disabled, ACL or account change) — and the run
+  fails instead of reporting a healthy no-op for weeks. The first run on
+  a host (no state file) only records the fingerprint. Days-remaining is
+  logged on every run, so `journalctl -u tailscale-cert-renew.service` is
+  a usable timeline of the renewal window.
 - **Identity-based verification**: the renewal script's no-op decision and
   its final verification compare the SHA-256 fingerprint *served* on
   `:443`/`:9000`/`:9001` (plus the salt-rendered nginx cert file and the
