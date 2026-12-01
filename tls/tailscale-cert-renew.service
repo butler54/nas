@@ -1,0 +1,11 @@
+[Unit]
+Description=Renew Tailscale TLS certificate for nas.story-beta.ts.net
+Documentation=https://tailscale.com/kb/1150/enabling-https
+Wants=network-online.target
+After=network-online.target tailscaled.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tls-cert-renew.sh
+# Be gentle with the old CPU; renewal is never time-critical to the minute.
+Nice=10
