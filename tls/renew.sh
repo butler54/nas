@@ -7,7 +7,10 @@
 # salt-rendered cert nginx reads, and what nginx and MinIO are currently
 # serving), so a partially-failed previous run self-heals on the next
 # invocation. Final verification is identity-based (served fingerprints
-# must equal the staged fingerprint), not just expiry-based.
+# must equal the staged fingerprint), not just expiry-based. Renewal
+# timing is pinned via `tailscale cert --min-validity`, and an unchanged
+# cert ageing inside the renewal window fails the run (broken-issuance
+# detector) instead of passing as a healthy no-op.
 #
 # Installed by deploy.sh to /usr/local/sbin/tls-cert-renew.sh and invoked
 # weekly by tailscale-cert-renew.timer.
@@ -25,7 +28,16 @@ PRIMARY_KEY="${CERT_ROOT}/${TS_HOSTNAME}.key"
 OMV_CERT_MODEL="conf.system.certificate.ssl"
 CERT_COMMENT="Tailscale (Let's Encrypt) ${TS_HOSTNAME} - auto-renewed"
 MINIO_UNIT="container-minio-app.service"
-# Fail safe if the certificate is about to expire sooner than this.
+STATE_DIR="/var/lib/tls-renew"
+LAST_FP_FILE="${STATE_DIR}/last-fp"
+# Renewal window: ask tailscale for at least this much remaining validity
+# on every run (--min-validity), so renewal is forced inside the window
+# instead of depending on undocumented daemon-side cache behaviour.
+RENEW_AT_DAYS=30
+# Refuse-to-install floor: a staged certificate with less remaining life
+# than this is never installed. Distinct from RENEW_AT_DAYS: that is what
+# we *request* from tailscale; this is the hard safety margin below which
+# we do not trust the cert at all.
 MIN_DAYS_REMAINING=14
 
 log() { printf '[tls-renew] %s\n' "$*"; }
@@ -36,15 +48,18 @@ die() { printf '[tls-renew] ERROR: %s\n' "$*" >&2; exit 1; }
 fingerprint() { openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2; }
 
 # ---------------------------------------------------------------------------
-# 1. Fetch the current certificate into staging.
-#    `tailscale cert` is a no-op fetch (cached cert) unless <30 days remain,
-#    so weekly runs are safe and within Let's Encrypt rate limits.
+# 1. Fetch the current certificate into staging. `--min-validity` pins the
+#    renewal window: tailscale must return a certificate with at least
+#    RENEW_AT_DAYS of remaining life, so a cached-but-ageing cert forces a
+#    fresh issuance rather than relying on daemon-side cache defaults.
+#    Weekly runs stay safe and within Let's Encrypt rate limits.
 # ---------------------------------------------------------------------------
 tailscale status --peers=false >/dev/null 2>&1 || die "tailscaled is not healthy; aborting without touching anything"
 
 install -d -m 700 "$STAGING_DIR"
 if ! tailscale cert --cert-file "${STAGING_DIR}/server.crt" \
                     --key-file "${STAGING_DIR}/server.key" \
+                    --min-validity "$((RENEW_AT_DAYS * 24))h" \
                     "$TS_HOSTNAME"; then
     die "tailscale cert failed (is HTTPS enabled for the tailnet?)"
 fi
@@ -60,6 +75,36 @@ printf '%s' "$san" | tr ',' '\n' | tr -d ' \t' | grep -qxF "DNS:${TS_HOSTNAME}" 
 
 STAGED_FP="$(fingerprint "${STAGING_DIR}/server.crt")"
 [ -n "$STAGED_FP" ] || die "could not fingerprint the staged certificate"
+
+# Days remaining of the staged certificate — logged on every run so the
+# journal is a usable timeline of the renewal window.
+cert_end="$(openssl x509 -in "${STAGING_DIR}/server.crt" -noout -enddate | cut -d= -f2)"
+cert_end_epoch="$(date -u -d "$cert_end" +%s)"
+days_remaining=$(( (cert_end_epoch - "$(date -u +%s)") / 86400 ))
+log "staged certificate has ${days_remaining} days remaining (expires ${cert_end})"
+
+# ---------------------------------------------------------------------------
+# 1b. Progress detection. We asked tailscale for at least RENEW_AT_DAYS of
+#     validity, so an unchanged cert at full life is a legitimate no-op.
+#     But if the staged fingerprint equals the last recorded one *and* the
+#     cert has aged below RENEW_AT_DAYS, tailscale handed back the cached
+#     cert despite our request — the issuance path may be broken (tailnet
+#     HTTPS disabled, ACL or account change). Fail loudly instead of
+#     reporting a healthy no-op for weeks. Runs before the no-op exit so
+#     it fires on every invocation.
+# ---------------------------------------------------------------------------
+install -d -m 700 "$STATE_DIR"
+LAST_FP=""
+if [ -r "$LAST_FP_FILE" ]; then
+    LAST_FP="$(cat "$LAST_FP_FILE")"
+fi
+if [ -n "$LAST_FP" ] && [ "$LAST_FP" = "$STAGED_FP" ] \
+        && [ "$days_remaining" -lt "$RENEW_AT_DAYS" ]; then
+    die "certificate not renewed and only ${days_remaining} days remain — issuance path may be broken"
+fi
+# First run (no state file yet): record the fingerprint, never die — there
+# is no history to compare against.
+printf '%s\n' "$STAGED_FP" >"$LAST_FP_FILE" || die "could not write state file ${LAST_FP_FILE}"
 
 # ---------------------------------------------------------------------------
 # 2. End-state change detection: staged certificate vs (a) installed files,
@@ -125,7 +170,7 @@ if [ "$(served_fp 443)" != "$STAGED_FP" ]; then
 fi
 
 if [ "$needs_install" -eq 0 ] && [ "$needs_restart_minio" -eq 0 ] && [ "$needs_nginx_reload" -eq 0 ]; then
-    log "certificate unchanged and fully installed (expires $(openssl x509 -in "$PRIMARY_CRT" -noout -enddate | cut -d= -f2)); nothing to do"
+    log "certificate unchanged and fully installed (${days_remaining} days remaining; expires ${cert_end}); nothing to do"
     exit 0
 fi
 
