@@ -10,7 +10,11 @@
 # must equal the staged fingerprint), not just expiry-based. Renewal
 # timing is pinned via `tailscale cert --min-validity`, and an unchanged
 # cert ageing inside the renewal window fails the run (broken-issuance
-# detector) instead of passing as a healthy no-op. The script is
+# detector) instead of passing as a healthy no-op. The staged
+# key↔certificate pair is validated before anything is touched, all four
+# destination files are installed atomically (written as .new siblings,
+# then renamed), and the OMV config DB object is pinned by the UUID
+# nginx references rather than selected positionally. The script is
 # single-flight (flock on /run/tls-cert-renew.lock; an overlapping run
 # exits 0), waits for real tailnet connectivity before doing anything,
 # and bounds every external call with `timeout(1)` so nothing can hang
@@ -62,6 +66,15 @@ exec 9>/run/tls-cert-renew.lock
 flock -n 9 || { log "another renewal run is active; exiting"; exit 0; }
 
 fingerprint() { openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2; }
+
+# True when the private key belongs to the certificate (public-key
+# comparison). Empty output from either openssl call means no match.
+pair_matches() { # pair_matches <certificate> <private key>
+    local cert_pub key_pub
+    cert_pub="$(openssl x509 -in "$1" -noout -pubkey 2>/dev/null || true)"
+    key_pub="$(openssl pkey -in "$2" -pubout 2>/dev/null || true)"
+    [ -n "$cert_pub" ] && [ "$cert_pub" = "$key_pub" ]
+}
 
 # `tailscale status --peers=false` only proves the daemon answers — it
 # returns 0 in Starting/NeedsLogin states, and After=tailscaled.service
@@ -129,6 +142,14 @@ san="$(openssl x509 -in "${STAGING_DIR}/server.crt" -noout -ext subjectAltName 2
 printf '%s' "$san" | tr ',' '\n' | tr -d ' \t' | grep -qxF "DNS:${TS_HOSTNAME}" \
     || die "staged certificate does not cover ${TS_HOSTNAME} (subjectAltName mismatch)"
 
+# Defense in depth: never touch the installed pair unless the staged key
+# actually belongs to the staged certificate. A new certificate paired
+# with an old key is a pair nginx cannot load — and once the DB is
+# updated from that mismatched pair and the host reboots, an nginx that
+# cannot start at all.
+pair_matches "${STAGING_DIR}/server.crt" "${STAGING_DIR}/server.key" \
+    || die "staged private key does not match the staged certificate (public-key mismatch)"
+
 STAGED_FP="$(fingerprint "${STAGING_DIR}/server.crt")"
 [ -n "$STAGED_FP" ] || die "could not fingerprint the staged certificate"
 
@@ -177,32 +198,64 @@ if [ ! -f "$PRIMARY_CRT" ] || [ "$(fingerprint "$PRIMARY_CRT")" != "$STAGED_FP" 
     log "installed certificate file differs from staged"
 fi
 
-db_differs=$(python3 - "$OMV_CERT_MODEL" "$PRIMARY_CRT" <<'PY'
+# nginx does not read $PRIMARY_CRT; it reads the file salt renders from
+# the OMV config DB (/etc/ssl/certs/openmediavault-<uuid>.crt). That uuid
+# is the identity of the DB object we must update, so pin it from nginx's
+# own ssl_certificate reference. Selecting the DB object positionally
+# (objs[0]) would silently target an unrelated certificate if a second
+# object ever exists (GUI import, upgrade, restore) — this way the object
+# we write and the object nginx serves can never drift apart.
+NGINX_SITE_CONF="/etc/nginx/sites-enabled/openmediavault-webgui"
+salt_crt="$(awk '$1 == "ssl_certificate" {print $2; exit}' "$NGINX_SITE_CONF" 2>/dev/null | tr -d ';')"
+[ -n "$salt_crt" ] || die "no ssl_certificate found in ${NGINX_SITE_CONF}; cannot determine the OMV certificate uuid"
+OMV_CERT_UUID="$(basename "$salt_crt")"
+OMV_CERT_UUID="${OMV_CERT_UUID%.crt}"
+OMV_CERT_UUID="${OMV_CERT_UUID#openmediavault-}"
+[[ "$OMV_CERT_UUID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] \
+    || die "could not parse a certificate uuid from nginx's ssl_certificate (${salt_crt})"
+
+# Exit codes: 0 = DB matches, 1 = differs (including an empty DB
+# certificate field, which would otherwise trivially "match" anything),
+# 2 = no object with the pinned uuid, 3 = DB unreadable.
+db_status=0
+python3 - "$OMV_CERT_MODEL" "$PRIMARY_CRT" "$OMV_CERT_UUID" <<'PY' || db_status=$?
 import json
 import subprocess
 import sys
 
-model, crt_path = sys.argv[1:3]
+model, crt_path, want_uuid = sys.argv[1:4]
 try:
-    obj = json.loads(subprocess.check_output(["omv-confdbadm", "read", model]))[0]
+    objs = json.loads(subprocess.check_output(["omv-confdbadm", "read", model]))
 except Exception:
-    sys.exit("yes")
+    sys.exit(3)
+obj = next((o for o in objs if o.get("uuid") == want_uuid), None)
+if obj is None:
+    sys.exit(2)
 with open(crt_path) as f:
     disk = f.read()
-sys.exit(0 if obj["certificate"].strip() in disk else 1)
+db_cert = (obj.get("certificate") or "").strip()
+if not db_cert:
+    # An empty DB certificate field must count as differing: "" in disk
+    # is true for any installed certificate, so a trivial match here
+    # would mask a wiped DB field as a healthy no-op.
+    sys.exit(1)
+sys.exit(0 if db_cert in disk else 1)
 PY
-) && db_differs="" || db_differs="yes"
-if [ -n "$db_differs" ]; then
-    needs_install=1
-    log "OMV config DB certificate differs from staged (or unreadable)"
-fi
+case "$db_status" in
+    0) ;;
+    1)
+        needs_install=1
+        log "OMV config DB certificate differs from staged (or is empty)"
+        ;;
+    2) die "OMV config DB has no certificate object with uuid ${OMV_CERT_UUID} (the uuid nginx references); refusing to guess which object to touch" ;;
+    *)
+        needs_install=1
+        log "OMV config DB unreadable; treating as differing"
+        ;;
+esac
 
-# nginx does not read $PRIMARY_CRT; it reads the file salt renders from
-# the OMV config DB (/etc/ssl/certs/openmediavault-<uuid>.crt). If that
-# artifact is missing or stale, salt must re-render it.
-NGINX_SITE_CONF="/etc/nginx/sites-enabled/openmediavault-webgui"
-salt_crt="$(awk '$1 == "ssl_certificate" {print $2; exit}' "$NGINX_SITE_CONF" 2>/dev/null | tr -d ';')"
-if [ -z "$salt_crt" ] || [ ! -f "$salt_crt" ] || [ "$(fingerprint "$salt_crt")" != "$STAGED_FP" ]; then
+# If the salt-rendered artifact is missing or stale, salt must re-render it.
+if [ ! -f "$salt_crt" ] || [ "$(fingerprint "$salt_crt")" != "$STAGED_FP" ]; then
     needs_install=1
     log "salt-rendered nginx certificate differs from staged (or missing/unparseable)"
 fi
@@ -241,38 +294,55 @@ fi
 
 if [ "$needs_install" -eq 1 ]; then
     log "installing new certificate"
-    install -m 644 "${STAGING_DIR}/server.crt" "$PRIMARY_CRT"
-    install -m 600 "${STAGING_DIR}/server.key" "$PRIMARY_KEY"
+    # Atomic install (temp + rename): every destination is first written
+    # as a .new sibling; only when all four writes have succeeded are the
+    # files renamed into place. rename(2) is atomic, so a failure partway
+    # (ENOSPC on the SD-card rootfs, an interrupted run) can never leave
+    # a new certificate paired with an old key on disk — the previous
+    # pair stays intact until both replacements are certain to happen.
+    install -m 644 "${STAGING_DIR}/server.crt" "${PRIMARY_CRT}.new"
+    install -m 600 "${STAGING_DIR}/server.key" "${PRIMARY_KEY}.new"
 
-    install -m 440 -o 994 -g 100 "${STAGING_DIR}/server.crt" "${MINIO_CERT_DIR}/public.crt"
-    install -m 400 -o 994 -g 100 "${STAGING_DIR}/server.key" "${MINIO_CERT_DIR}/private.key"
+    install -m 440 -o 994 -g 100 "${STAGING_DIR}/server.crt" "${MINIO_CERT_DIR}/public.crt.new"
+    install -m 400 -o 994 -g 100 "${STAGING_DIR}/server.key" "${MINIO_CERT_DIR}/private.key.new"
+
+    mv -f "${PRIMARY_CRT}.new" "$PRIMARY_CRT"
+    mv -f "${PRIMARY_KEY}.new" "$PRIMARY_KEY"
+    mv -f "${MINIO_CERT_DIR}/public.crt.new" "${MINIO_CERT_DIR}/public.crt"
+    mv -f "${MINIO_CERT_DIR}/private.key.new" "${MINIO_CERT_DIR}/private.key"
 
     # -----------------------------------------------------------------------
     # 4. Update the OMV certificate object in the config DB (same UUID, so
     #    nginx's existing ssl_certificate references stay valid), then run
     #    the targeted salt deploy that renders the files and reloads nginx.
     # -----------------------------------------------------------------------
-    python3 - "$PRIMARY_CRT" "$PRIMARY_KEY" "$CERT_COMMENT" "$OMV_CERT_MODEL" <<'PY' | omv-confdbadm update "$OMV_CERT_MODEL" -
+    python3 - "$PRIMARY_CRT" "$PRIMARY_KEY" "$CERT_COMMENT" "$OMV_CERT_MODEL" "$OMV_CERT_UUID" <<'PY' | omv-confdbadm update "$OMV_CERT_MODEL" -
 import json
 import subprocess
 import sys
 
-crt_path, key_path, comment, model = sys.argv[1:5]
+crt_path, key_path, comment, model, want_uuid = sys.argv[1:6]
 with open(crt_path) as f:
     crt = f.read()
 with open(key_path) as f:
     key = f.read()
+if not crt.strip() or not key.strip():
+    sys.exit("staged certificate or key is empty; refusing to write it to the OMV config DB")
 
 objs = json.loads(subprocess.check_output(["omv-confdbadm", "read", model]))
-if not objs:
-    sys.exit("no certificate object found in OMV config DB; refusing to create one blindly")
-obj = objs[0]
+# Select the object by the uuid nginx references, never by position: if
+# a second certificate object ever exists (GUI import, upgrade, restore),
+# objs[0] could be an unrelated object, and overwriting it would leave
+# nginx serving an untouched certificate while this run claims success.
+obj = next((o for o in objs if o.get("uuid") == want_uuid), None)
+if obj is None:
+    sys.exit("no certificate object with uuid {} in OMV config DB; refusing to touch any other object".format(want_uuid))
 obj["certificate"] = crt
 obj["privatekey"] = key
 obj["comment"] = comment
 json.dump(obj, sys.stdout)
 PY
-    log "OMV certificate object updated (uuid preserved)"
+    log "OMV certificate object updated (uuid ${OMV_CERT_UUID} preserved)"
 
     omv-salt deploy run certificates nginx >/dev/null
     log "salt deployed certificates + nginx (graceful reload)"
