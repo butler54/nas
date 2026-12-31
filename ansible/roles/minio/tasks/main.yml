@@ -31,6 +31,7 @@
     cmd: getent passwd {{ minio_user }}
   register: minio_s3_lookup
   changed_when: false
+  check_mode: false
 
 - name: Assert the s3 account matches the pinned uid/gid
   ansible.builtin.assert:
