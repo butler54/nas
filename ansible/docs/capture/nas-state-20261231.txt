@@ -561,3 +561,29 @@ ff02::3	ip6-allhosts
 gui address: 0.0.0.0:8384 | tls: false | user set: True | apikey set: True
 ### TAILSCALE IP
 100.102.229.31
+### MDADM.CONF
+DEVICE partitions
+CREATE owner=root group=disk mode=0660 auto=yes
+HOMEHOST <system>
+MAILADDR chris@thebutlers.me
+MAILFROM root
+ARRAY /dev/md0 metadata=1.2 spares=1 name=nas:raidarray UUID=ff9c6172:784fd26f:cbd1226f:60225b77
+### MDSTAT
+md0 : active raid5 sda[1] sdb[2] sdd[4] sdc[0]
+      11720658432 blocks super 1.2 level 5, 512k chunk, algorithm 2 [4/4] [UUUU]
+### APT SOURCES LIST.D
+--- /etc/apt/sources.list.d/openmediavault-kernel-backports.list
+deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware
+--- /etc/apt/sources.list.d/openmediavault.list
+deb [signed-by=/usr/share/keyrings/openmediavault-archive-keyring.gpg] mirror+file:/etc/apt/mirrors/openmediavault.txt synchrony main
+deb [signed-by=/usr/share/keyrings/openmediavault-archive-keyring.gpg] mirror+file:/etc/apt/mirrors/openmediavault.txt synchrony-proposed main
+deb [signed-by=/usr/share/keyrings/openmediavault-archive-keyring.gpg] mirror+file:/etc/apt/mirrors/openmediavault.txt synchrony partner
+--- /etc/apt/sources.list.d/openmediavault-local.list
+deb [trusted=yes] file:/var/cache/openmediavault/archives ./
+--- /etc/apt/sources.list.d/openmediavault-os-security.list
+deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+deb-src [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+--- /etc/apt/sources.list.d/syncthing.list
+deb [signed-by=/etc/apt/keyrings/syncthing-archive-keyring.gpg] https://apt.syncthing.net/ syncthing stable
+--- /etc/apt/sources.list.d/tailscale.list
+deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/debian trixie main

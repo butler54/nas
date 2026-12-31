@@ -1,0 +1,47 @@
+---
+# The prometheus-node-exporter package itself is installed by the common
+# role (nas_extra_packages in inventory/group_vars/nas/main.yml); this role
+# asserts it, runs the service, and wires the SMART textfile collector.
+
+- name: Gather installed package facts
+  ansible.builtin.package_facts:
+    manager: auto
+
+- name: Assert the node exporter package is installed by the common role
+  ansible.builtin.assert:
+    that: "'prometheus-node-exporter' in ansible_facts.packages"
+    fail_msg: >-
+      prometheus-node-exporter is not installed; it is owned by the common
+      role via nas_extra_packages in inventory/group_vars/nas/main.yml.
+
+- name: Enable and start the node exporter service
+  ansible.builtin.systemd:
+    name: prometheus-node-exporter
+    enabled: true
+    state: started
+
+- name: Ensure the textfile collector directory exists
+  # root:root 0755 per the live capture: root writes the .prom files via
+  # cron, the exporter only reads them.
+  ansible.builtin.file:
+    path: "{{ node_exporter_textfile_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the smartmon textfile collector script
+  ansible.builtin.copy:
+    src: smartmon.sh
+    dest: /usr/local/bin/smartmon.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Schedule the smartmon collector
+  ansible.builtin.template:
+    src: smartmon.cron.j2
+    dest: /etc/cron.d/smartmon
+    owner: root
+    group: root
+    mode: "0644"

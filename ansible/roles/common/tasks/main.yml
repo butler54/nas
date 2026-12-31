@@ -1,0 +1,62 @@
+---
+# Host-level configuration below the OMV layer. OMV owns anything it manages
+# (sshd, users, webadmin, hostname) — see defaults/main.yml.
+# Hostname is deliberately NOT managed here: OMV renders it via salt from
+# conf.system.network.dns (short name 'nas'); setting the FQDN here would
+# flip-flop with every OMV apply (review finding #3).
+
+- name: Set timezone to {{ nas_timezone }}
+  community.general.timezone:
+    name: "{{ nas_timezone }}"
+
+- name: Install python3-debian (required by ansible.builtin.deb822_repository)
+  ansible.builtin.apt:
+    name: python3-debian
+    state: present
+
+- name: Configure third-party apt repositories
+  # noqa: args[module]
+  # ('types' is templated from group_vars; ansible-lint cannot introspect it)
+  ansible.builtin.deb822_repository:
+    name: "{{ item.key }}"
+    types: "{{ item.value.types }}"
+    uris: "{{ item.value.uris }}"
+    suites: "{{ item.value.suites }}"
+    components: "{{ item.value.components }}"
+    signed_by: "{{ item.value.signed_by }}"
+    state: present
+  loop: "{{ nas_third_party_repos | dict2items }}"
+  notify: Update apt cache
+
+- name: Apply apt cache updates before installing packages
+  ansible.builtin.meta: flush_handlers
+
+- name: Install extra packages
+  ansible.builtin.apt:
+    name: "{{ nas_extra_packages }}"
+    state: present
+
+- name: Remove docker and containerd entirely (podman is the container runtime)
+  ansible.builtin.apt:
+    name: [docker-ce, docker-ce-cli, containerd.io]
+    state: absent
+
+- name: Enable periodic unattended upgrades
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Ensure declared user accounts exist
+  ansible.builtin.user:
+    name: "{{ item }}"
+    group: users
+    shell: /bin/bash
+    create_home: true
+    state: present
+  loop: "{{ common_users }}"
+  when: common_manage_users | bool

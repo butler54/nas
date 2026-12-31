@@ -1,0 +1,12 @@
+---
+# Role `storage` — storage is ASSERTED, never created (docs/design.md: live
+# converge only; bare-metal rebuild is a runbook, not automation).
+#
+# nas_mdadm_array, nas_filesystem_uuid and nas_data_mount come from
+# inventory/group_vars/nas/main.yml — single source of truth.
+#
+# The mdadm metadata version and the array member name are baked into the
+# live superblock; they are recorded here, not derived.
+
+storage_mdadm_metadata_version: "1.2"
+storage_mdadm_array_member_name: nas:raidarray
