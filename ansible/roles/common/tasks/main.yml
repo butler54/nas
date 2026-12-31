@@ -14,6 +14,14 @@
     name: python3-debian
     state: present
 
+- name: Remove legacy one-line repo files superseded by the deb822 sources
+  # The .sources files above replace the historic .list entries; both
+  # present = apt hard-errors on conflicting Signed-By (caught live).
+  ansible.builtin.file:
+    path: "/etc/apt/sources.list.d/{{ item.key }}.list"
+    state: absent
+  loop: "{{ nas_third_party_repos | dict2items }}"
+
 - name: Configure third-party apt repositories
   # noqa: args[module]
   # ('types' is templated from group_vars; ansible-lint cannot introspect it)
