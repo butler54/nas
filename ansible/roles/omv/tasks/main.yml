@@ -122,7 +122,7 @@
       Created {{ omv_result.item.0.key }}
       {{ omv_result.item.1.name | default(omv_result.item.1.sharedfolderref) }}
       through the sentinel uuid; OMV assigned the new uuid
-      {{ (omv_result.stdout | default('null') | from_json).uuid | default('unknown') }}.
+      {{ omv_result.stdout | default('') | regex_search('[0-9a-f-]{36}') | default('unknown') }}.
       Update the pinned uuid in roles/omv/defaults/main.yml
       (omv_config_objects.{{ omv_result.item.0.key }}) and every reference to
       it (sharedfolderref in conf.service.smb.share /
@@ -131,7 +131,7 @@
   loop_control:
     loop_var: omv_result
   when:
-    - omv_result is succeeded
+    - omv_result is not skipped
     - omv_new_object_uuid in (omv_result.cmd | default([]) | join(' '))
 
 - name: Converge shared-folder privileges (ShareMgmt.set copies the old ones over)
@@ -139,7 +139,9 @@
   # object's whenever those are non-empty, so updates through set can never
   # converge privileges — setPrivileges is the only writable path. The
   # deep-subset match drives it: a write only happens when the desired
-  # privileges differ from the current matched folder. Unmatched folders
+  # privileges differ from the current matched folder. Note: folders whose
+  # desired privileges are an empty list are AUTHORITATIVE — any GUI/out-of-
+  # band grants on them are revoked on converge (review nit 4). Unmatched folders
   # cannot happen here: a sentinel create fails the play one task earlier.
   vars:
     omv_current: >-
