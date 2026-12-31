@@ -53,7 +53,7 @@
   # wrong account — fail loudly instead of converging.
   ansible.builtin.assert:
     that:
-      - getent_passwd[syncthing_user][2] | int == syncthing_uid | int
+      - getent_passwd[syncthing_user][1] | int == syncthing_uid | int
     fail_msg: >-
       The {{ syncthing_user }} account is missing or its uid drifted:
       expected {{ syncthing_uid }} (live capture), got
