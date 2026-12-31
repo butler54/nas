@@ -1,0 +1,64 @@
+---
+# Installs the proven tls/ module from the repo root (tls_module_dir in
+# inventory/group_vars/nas/main.yml). All renewal logic, change detection
+# and alerting live in the module's own scripts and units — this role only
+# places the files and keeps the automation running. The module's deploy.sh
+# is deliberately NOT run: its one-time steps (issuance pre-flight,
+# config.xml backup, the force-SSL flag, certbot/lego cleanup) are already
+# applied on the live host or owned by other roles.
+#
+# Must run after the tailscale role: the renewal script waits for real
+# tailnet connectivity (BackendState=Running) before doing anything.
+
+- name: Install the tls module scripts
+  ansible.builtin.copy:
+    src: "{{ tls_module_dir }}/{{ item.src }}"
+    dest: "/usr/local/sbin/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - src: renew.sh
+      dest: tls-cert-renew.sh
+    - src: verify.sh
+      dest: tls-cert-verify
+    - src: patch-minio-unit.sh
+      dest: tls-patch-minio-unit
+    - src: tls-cert-alert.sh
+      dest: tls-cert-alert.sh
+
+- name: Install the tls systemd units
+  ansible.builtin.copy:
+    src: "{{ tls_module_dir }}/{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - tailscale-cert-renew.service
+    - tailscale-cert-renew.timer
+    - tls-cert-alert@.service
+  notify: Reload systemd daemon
+
+- name: Install the monit check
+  ansible.builtin.copy:
+    src: "{{ tls_module_dir }}/monit-tls-cert.conf"
+    dest: /etc/monit/conf.d/tls-cert.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload monit
+
+- name: Flush handlers so systemd knows about the new units
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the weekly renewal timer
+  ansible.builtin.systemd:
+    name: tailscale-cert-renew.timer
+    enabled: true
+    state: started
+
+- name: Run the renewal script once (self-idempotent; installs the initial certificate)
+  ansible.builtin.command: /usr/local/sbin/tls-cert-renew.sh
+  register: tls_renew_run
+  changed_when: "'nothing to do' not in tls_renew_run.stdout"

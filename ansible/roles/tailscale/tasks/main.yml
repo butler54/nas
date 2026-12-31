@@ -1,0 +1,47 @@
+---
+# Node-side tailscale setup only. The tailnet control plane (ACLs, DNS,
+# auth keys, route enablement) is owned by terraform/tailscale; this role
+# does not manage `tailscale serve` or certificates (that is the tls role).
+
+- name: Probe current tailscale registration state
+  ansible.builtin.command: tailscale status --json
+  changed_when: false
+  failed_when: false
+  register: tailscale_status_probe
+
+- name: Record whether the node is already registered with the tailnet
+  ansible.builtin.set_fact:
+    # Same check the proven tls module uses (tls/renew.sh wait_for_tailnet):
+    # BackendState must be Running — NeedsLogin/Stopped/Starting all mean
+    # "not registered".
+    tailscale_registered: >-
+      {{ tailscale_status_probe.rc == 0
+         and (tailscale_status_probe.stdout is search('"BackendState": *"Running"')) | bool }}
+
+- name: Require an OAuth client secret for a fresh registration
+  ansible.builtin.fail:
+    msg: >-
+      tailscale status does not report BackendState=Running, so this node
+      needs a fresh tailnet registration, and no usable OAuth client secret
+      is available. Put the tskey-client-... secret in the vault variable
+      'tailscale_oauth_secret' (inventory/group_vars/nas/vault.yml) and
+      re-run this playbook.
+  when:
+    - not tailscale_registered | bool
+    - tailscale_oauth_secret is not defined or not tailscale_oauth_secret.startswith('tskey-')
+
+- name: Configure tailscale via the artis3n collection role
+  ansible.builtin.import_role:
+    name: artis3n.tailscale.machine
+  vars:
+    state: present
+    verbose: false
+    tailscale_args: "--advertise-routes={{ tailscale_advertise_routes | join(',') }} --accept-routes={{ 'true' if tailscale_accept_routes else 'false' }}"
+    # The vault secret is consumed only for a fresh registration. An
+    # already-registered node skips `tailscale up` entirely (tailscale_up_skip),
+    # so the vault's placeholder secret is never passed to the daemon and
+    # changes to tailscale_args are not force-applied to a live node.
+    # shortcut: route changes in group_vars only take effect on fresh registration
+    tailscale_authkey: "{{ '' if tailscale_registered | bool else tailscale_oauth_secret }}"
+    tailscale_up_skip: "{{ tailscale_registered | bool }}"
+    tailscale_tags: "{{ tailscale_node_tags }}"

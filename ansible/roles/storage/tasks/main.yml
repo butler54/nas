@@ -35,13 +35,15 @@
       (found: {{ storage_data_mount | to_json }}).
       This playbook converges an existing NAS; storage is asserted, never created.
 
-- name: Ensure mdadm.conf contains the canonical ARRAY line for {{ nas_mdadm_array.name }}
-  ansible.builtin.lineinfile:
-    path: /etc/mdadm/mdadm.conf
-    regexp: "^ARRAY .*UUID={{ nas_mdadm_array.uuid }}"
-    line: "{{ storage_mdadm_array_line }}"
-    state: present
-  notify: Refresh initramfs after mdadm.conf changes
+- name: Assert mdadm.conf still references the array (assert-only — OMV salt owns this file)
+  ansible.builtin.command:
+    cmd: grep -c "UUID={{ nas_mdadm_array.uuid }}" /etc/mdadm/mdadm.conf
+  register: storage_mdadm_conf_check
+  changed_when: false
+  failed_when: storage_mdadm_conf_check.stdout | int == 0
+  # OMV renders mdadm.conf via salt and appends `mdadm --detail --scan` output
+  # on every apply; managing the line here flip-flops (review findings #1/#2).
+  # We only assert the array is known to mdadm.conf so boot-time assembly works.
 
 - name: Assert the data filesystem is xfs
   vars:

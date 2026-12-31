@@ -10,9 +10,3 @@
 
 storage_mdadm_metadata_version: "1.2"
 storage_mdadm_array_member_name: nas:raidarray
-
-# Canonical ARRAY line for /etc/mdadm/mdadm.conf (mdadm --detail --scan form):
-# ARRAY /dev/md0 metadata=1.2 UUID=ff9c6172:784fd26f:cbd1226f:60225b77 name=nas:raidarray
-storage_mdadm_array_line: >-
-  ARRAY /dev/{{ nas_mdadm_array.name }} metadata={{ storage_mdadm_metadata_version }}
-  UUID={{ nas_mdadm_array.uuid }} name={{ storage_mdadm_array_member_name }}

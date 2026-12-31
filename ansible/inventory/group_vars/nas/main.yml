@@ -81,4 +81,5 @@ syncthing_devices: []   # populated from capture in role defaults (4 peers)
 
 # --- tls -----------------------------------------------------------------
 tls_hostname: nas.story-beta.ts.net
-tls_module_dir: "{{ playbook_dir }}/../tls"
+# Repo-root tls/ module, relative to playbooks/site.yml.
+tls_module_dir: "{{ playbook_dir }}/../../tls"

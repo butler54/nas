@@ -1,5 +1,3 @@
 ---
-- name: Refresh initramfs after mdadm.conf changes
-  ansible.builtin.command:
-    cmd: update-initramfs -u
-  changed_when: true
+# No handlers: storage is assert-only. mdadm.conf is owned by OMV's salt
+# (review findings #1/#2) — we never write it, so initramfs is never churned.

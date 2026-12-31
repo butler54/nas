@@ -1,12 +1,9 @@
 ---
 # Host-level configuration below the OMV layer. OMV owns anything it manages
-# (sshd, users, webadmin) — see defaults/main.yml.
-
-- name: Set hostname to the declared fqdn
-  ansible.builtin.hostname:
-    name: "{{ nas_hostname }}.{{ nas_domainname }}"
-  # OMV (conf.system.network.dns) also manages the hostname; both sources
-  # converge to the same fqdn, so this module only closes drift.
+# (sshd, users, webadmin, hostname) — see defaults/main.yml.
+# Hostname is deliberately NOT managed here: OMV renders it via salt from
+# conf.system.network.dns (short name 'nas'); setting the FQDN here would
+# flip-flop with every OMV apply (review finding #3).
 
 - name: Set timezone to {{ nas_timezone }}
   community.general.timezone:
@@ -17,7 +14,9 @@
     name: python3-debian
     state: present
 
-- name: Configure third-party apt repositories  # noqa: args[module] - types is templated from group_vars
+- name: Configure third-party apt repositories
+  # noqa: args[module]
+  # ('types' is templated from group_vars; ansible-lint cannot introspect it)
   ansible.builtin.deb822_repository:
     name: "{{ item.key }}"
     types: "{{ item.value.types }}"
@@ -37,15 +36,10 @@
     name: "{{ nas_extra_packages }}"
     state: present
 
-- name: Remove docker-ce and containerd.io (podman is the container runtime)
+- name: Remove docker and containerd entirely (podman is the container runtime)
   ansible.builtin.apt:
-    name: [docker-ce, containerd.io]
+    name: [docker-ce, docker-ce-cli, containerd.io]
     state: absent
-
-- name: Install unattended-upgrades
-  ansible.builtin.apt:
-    name: unattended-upgrades
-    state: present
 
 - name: Enable periodic unattended upgrades
   ansible.builtin.copy:

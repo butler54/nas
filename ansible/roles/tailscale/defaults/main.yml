@@ -1,0 +1,7 @@
+---
+# Tags advertised when this role registers the node fresh. The artis3n role
+# requires at least one tag when authenticating with an OAuth client secret;
+# terraform/tailscale ACLs may reference tag:nas. Never applied to an
+# already-registered node — this role skips `tailscale up` there.
+tailscale_node_tags:
+  - nas
