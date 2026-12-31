@@ -3,6 +3,7 @@
   ansible.builtin.systemd:
     daemon_reload: true
 
-- name: Reload monit (restart fallback as in tls/deploy.sh — Inkling review #4)
+- name: Reload monit with a restart fallback, as in tls deploy.sh (Inkling review 4)
+  # noqa: command-instead-of-module[risky-shell-pipe]
   ansible.builtin.shell: systemctl reload monit || systemctl restart monit
   changed_when: true
