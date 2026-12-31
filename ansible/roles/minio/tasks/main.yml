@@ -57,7 +57,12 @@
     that:
       - minio_data_dir_stat.stat.exists
       - minio_data_dir_stat.stat.isdir
+      # OMV shared folders are root:users 2775 by convention; the container
+      # writes via group membership (user s3 is in `users`), not ownership.
+      # Writable if owned by the container uid OR group-writable for its gid.
       - minio_data_dir_stat.stat.uid | int == minio_uid | int
+        or (minio_data_dir_stat.stat.gid | int == minio_gid | int
+            and minio_data_dir_stat.stat.wgrp | bool)
     fail_msg: >-
       {{ minio_data_dir }} must be an existing directory owned by uid
       {{ minio_uid }} (user s3). It is the OMV `s3` shared folder (created
