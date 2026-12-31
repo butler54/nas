@@ -1,0 +1,15 @@
+---
+- name: Reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Restart minio
+  # Both units, pod first: restarting the pod stops the container through
+  # BindsTo propagation, and a pod start alone does not restart it, so the
+  # container restart must run after the pod's.
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: restarted
+  loop:
+    - pod-minio
+    - container-minio-app
