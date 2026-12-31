@@ -1,0 +1,331 @@
+---
+# Role `omv` — converges the OMV config DB (/etc/openmediavault/config.xml)
+# through the vendor CLI only (docs/design.md: no authored Salt):
+#   reads:   `omv-confdbadm read <model-id>`   (JSON out; read-only use only)
+#   writes:  `omv-rpc`                          (merge semantics + dirty marking)
+#   apply:   the "Apply OMV configuration changes" handler calls
+#            `Config applyChanges`, which deploys exactly the dirty modules
+#            (topologically sorted) — nothing dirty means no service churn.
+# `omv-confdbadm update` is deliberately never used: it is REPLACE-not-merge
+# and does not mark modules dirty.
+#
+# Desired state is the sanitized live capture
+# docs/capture/nas-state-20261231.txt. Iterable objects pin the captured
+# uuids so references (sharedfolderref, sslcertificateref) never drift.
+#
+# EXCLUDED — conf.system.certificate.ssl: the tls module's renewal script
+# owns the certificate material (written at runtime from `tailscale cert`).
+# This role never touches that object; it only pins its uuid via
+# conf.webadmin.sslcertificateref below.
+#
+# NO DESTRUCTIVE PRUNING — extra objects found on the host (shared folders,
+# SMB/NFS shares) are left alone. This role ensures the captured set exists
+# and matches; it never deletes.
+
+# Sentinel uuid OMV's RPC services use to mean "create a new object"
+# (OMV_CONFIGOBJECT_NEW_UUID in /etc/default/openmediavault). OMV assigns the
+# real uuid on create; the pinned uuids in omv_config_objects are for
+# in-place updates on the live host.
+omv_new_object_uuid: fa4b1c66-ef79-11e5-87a0-0002b3a176b4
+
+# SMTP password handling: the vault holds a placeholder, the config DB holds
+# the real value. The vault value is only written when
+# omv_email_force_rewrite is true; otherwise authentication.password is
+# stripped from the desired state before compare and write, and the singleton
+# write merges the current object under the desired state, so the stored
+# password is carried through verbatim.
+omv_email_model: conf.system.notification.email
+omv_email_force_rewrite: false
+
+# model-id → how to write it. Singletons go through the generic Config
+# service as {"id": …, "data": {…}}; iterables have a dedicated service and
+# take the object fields as params. Creating a missing iterable object uses
+# create_service with the same method and the sentinel uuid (OMV then assigns
+# the real uuid). match_key pairs desired objects with current ones by
+# natural key, so a GUI-side re-create (fresh uuid) is converged in place
+# instead of becoming a duplicate.
+omv_rpc_map:
+  conf.system.network.dns:
+    service: Config
+    method: set
+  conf.system.time:
+    service: Config
+    method: set
+  conf.webadmin:
+    service: Config
+    method: set
+  conf.service.ssh:
+    service: Config
+    method: set
+  conf.service.smb:
+    service: Config
+    method: set
+  conf.service.nfs:
+    service: Config
+    method: set
+  conf.system.notification.email:
+    service: Config
+    method: set
+  conf.system.apt.updates:
+    service: Config
+    method: set
+  conf.system.apt.distribution:
+    service: Config
+    method: set
+  conf.service.smartmontools:
+    service: Config
+    method: set
+  conf.system.powermngmnt:
+    service: Config
+    method: set
+  conf.system.sharedfolder:
+    # rpc/sharemgmt.inc: set() copies the OLD object's privileges over the
+    # params whenever those are non-empty, so privileges can never converge
+    # through set — tasks/main.yml drives them through setPrivileges instead.
+    service: ShareMgmt
+    method: set
+    create_service: ShareMgmt
+    match_key: name
+  conf.service.smb.share:
+    service: SMB
+    method: setShare
+    create_service: SMB
+    match_key: sharedfolderref
+  conf.service.nfs.share:
+    service: NFS
+    method: setShare
+    create_service: NFS
+    match_key: sharedfolderref
+
+# Desired config objects, keyed by model-id. Singletons are dicts, iterables
+# are lists. Everything not listed here (certificate, users, filesystem
+# mountpoints, SMART monitor devices …) is owned by another role, module or
+# by OMV itself.
+omv_config_objects:
+  # ---- singletons (generic Config service) --------------------------------
+  conf.system.network.dns:
+    hostname: "{{ nas_hostname }}"
+    domainname: "{{ nas_domainname }}"
+
+  conf.system.time:
+    timezone: "{{ nas_timezone }}"
+    ntp:
+      enable: true
+      timeservers: pool.ntp.org
+      clients: ""
+
+  # sslcertificateref is the tls module's certificate object (excluded here).
+  conf.webadmin:
+    port: 80
+    enablessl: true
+    sslport: 443
+    forcesslonly: true
+    sslcertificateref: f010e2b6-b710-424c-9e68-350a878eedd4
+    timeout: 60
+
+  conf.service.ssh:
+    enable: true
+    port: 22
+    extraoptions: ""
+    passwordauthentication: true
+    pubkeyauthentication: true
+    permitrootlogin: true
+    tcpforwarding: false
+    compression: false
+
+  # The nested `shares` children are managed as conf.service.smb.share below
+  # (parent reads embed them; subset compare ignores them).
+  conf.service.smb:
+    enable: true
+    workgroup: WORKGROUP
+    serverstring: "%h server"
+    loglevel: 0
+    usesendfile: true
+    aio: true
+    timeserver: false
+    winssupport: false
+    winsserver: ""
+    homesenable: false
+    homesbrowseable: true
+    homesrecyclebin: false
+    homesmacoscompat: false
+    homesinheritacls: false
+    homesinheritpermissions: false
+    homesextraoptions: ""
+    homesfollowsymlinks: true
+    homeswidelinks: false
+    netbios: false
+    minprotocol: SMB2
+    extraoptions: ""
+
+  # The nested `shares` children are managed as conf.service.nfs.share below.
+  conf.service.nfs:
+    enable: true
+    versions: "3,4,4.1,4.2"
+
+  # password is the vault placeholder — stripped before compare and write
+  # (see omv_email_force_rewrite above).
+  conf.system.notification.email:
+    enable: true
+    server: smtp.sendgrid.net
+    port: 25
+    tls: auto
+    sender: nas@thebutlers.me
+    authentication:
+      enable: true
+      username: apikey
+      password: "{{ sendgrid_password }}"
+    primaryemail: chris@thebutlers.me
+    secondaryemail: ""
+
+  conf.system.apt.updates:
+    unattendedupgrade: true
+    notificationschedule: daily
+
+  # `proposed`/`partner` enable Debian's proposed-updates and partner repos —
+  # captured as-is from the live host; set both to false to harden.
+  conf.system.apt.distribution:
+    proposed: true
+    partner: true
+
+  # monitor.device / scheduledtests.job are hardware-detected by OMV and
+  # deliberately not modelled here; the singleton write merges the current
+  # object under the desired state, so they survive every converge.
+  conf.service.smartmontools:
+    enable: true
+    interval: 14400
+    powermode: never
+
+  conf.system.powermngmnt:
+    cpufreqgovernor: ""
+    powerbtn: nothing
+    standbymode: poweroff
+
+  # ---- iterables (dedicated services, pinned uuids) -----------------------
+  conf.system.sharedfolder:
+    - uuid: e50e9641-2096-4df3-a740-500eebc3b5ad
+      name: photos
+      comment: ""
+      mntentref: 15c22051-11a4-4120-9b6e-0e7f5ca7cdb1
+      reldirpath: photos/
+      privileges:
+        privilege:
+          - type: user
+            name: chris
+            perms: 7
+    - uuid: cbcf5f6c-0bb4-4645-ab5a-9ae47d29670c
+      name: phd_backups
+      comment: ""
+      mntentref: 15c22051-11a4-4120-9b6e-0e7f5ca7cdb1
+      reldirpath: phd_backups/
+      privileges:
+        privilege: []
+    - uuid: c0c2cae4-c8ed-41bf-b260-da57264ae8ab
+      name: syncthing
+      comment: ""
+      mntentref: 15c22051-11a4-4120-9b6e-0e7f5ca7cdb1
+      reldirpath: syncthing/
+      privileges:
+        privilege: []
+    - uuid: ffdefeb9-85e4-4a51-b7f2-804d44cc7f94
+      name: Config
+      comment: ""
+      mntentref: 15c22051-11a4-4120-9b6e-0e7f5ca7cdb1
+      reldirpath: Config/
+      privileges:
+        privilege: []
+    - uuid: e05e70b1-3ebd-4cac-989b-e8b93177faf2
+      name: Movies
+      comment: ""
+      mntentref: 15c22051-11a4-4120-9b6e-0e7f5ca7cdb1
+      reldirpath: Movies/
+      privileges:
+        privilege: []
+    - uuid: 65e6ddc9-1fd0-49aa-a598-a11d7ede6f86
+      name: TV
+      comment: ""
+      mntentref: 15c22051-11a4-4120-9b6e-0e7f5ca7cdb1
+      reldirpath: TV/
+      privileges:
+        privilege: []
+    - uuid: eb7efd04-97da-41e7-9a4a-db2f465b1416
+      name: Music
+      comment: ""
+      mntentref: 15c22051-11a4-4120-9b6e-0e7f5ca7cdb1
+      reldirpath: Music/
+      privileges:
+        privilege: []
+    - uuid: 9e4a0db2-2294-4cf0-835a-1f0a26b69d5e
+      name: curated_photos
+      comment: ""
+      mntentref: 15c22051-11a4-4120-9b6e-0e7f5ca7cdb1
+      reldirpath: curated_photos/
+      privileges:
+        privilege: []
+    - uuid: 0ecc9823-0c9b-4ba1-ba33-f72d6e8700f2
+      name: home_assistant
+      comment: ""
+      mntentref: 15c22051-11a4-4120-9b6e-0e7f5ca7cdb1
+      reldirpath: home_assistant/
+      privileges:
+        privilege: []
+    - uuid: 9cdb44f0-7b0d-40c1-b087-e36bef788005
+      name: monitoring
+      comment: ""
+      mntentref: 15c22051-11a4-4120-9b6e-0e7f5ca7cdb1
+      reldirpath: monitoring/
+      privileges:
+        privilege: []
+    - uuid: 6b6d0192-4182-4ac4-83b8-0e25401bffb4
+      name: kube-nfs
+      comment: ""
+      mntentref: 15c22051-11a4-4120-9b6e-0e7f5ca7cdb1
+      reldirpath: kube-nfs/
+      privileges:
+        privilege: []
+    - uuid: ee1ba5a1-707b-4ae2-afc8-e9bbc0c133ec
+      name: s3
+      comment: ""
+      mntentref: 15c22051-11a4-4120-9b6e-0e7f5ca7cdb1
+      reldirpath: s3/
+      privileges:
+        privilege: []
+
+  conf.service.smb.share:
+    - uuid: 2e44fc50-8038-4082-a839-ab3ea1f1453c
+      enable: true
+      sharedfolderref: e50e9641-2096-4df3-a740-500eebc3b5ad
+      comment: ""
+      guest: "no"
+      readonly: false
+      browseable: true
+      recyclebin: false
+      recyclemaxsize: 0
+      recyclemaxage: 0
+      hidedotfiles: true
+      inheritacls: true
+      inheritpermissions: false
+      easupport: false
+      storedosattributes: false
+      hostsallow: ""
+      hostsdeny: ""
+      audit: false
+      timemachine: true
+      timemachinemaxsize: ""
+      # rpc/smb.inc setShare forces macoscompat when timemachine is enabled
+      # (Time Machine needs the macOS VFS modules) — pinned true to match the
+      # server-side override, otherwise every converge flip-flops.
+      macoscompat: true
+      transportencryption: false
+      followsymlinks: true
+      widelinks: false
+      extraoptions: ""
+
+  conf.service.nfs.share:
+    - uuid: cb3f2442-21c5-4021-abbe-83376aa78c35
+      sharedfolderref: 6b6d0192-4182-4ac4-83b8-0e25401bffb4
+      mntentref: db18ec8e-092e-4bc1-b534-490fb9da393c
+      client: " 192.168.1.30/32"
+      options: rw
+      comment: ""
+      extraoptions: subtree_check,insecure
