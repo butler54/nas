@@ -1,0 +1,14 @@
+---
+- name: Apply OMV configuration changes
+  # Deploys exactly the modules the omv-rpc writes above marked dirty
+  # (OMV sorts them topologically). Nothing dirty -> nothing deployed, so a
+  # converged run causes no service restarts.
+  ansible.builtin.command:
+    argv:
+      - omv-rpc
+      - -u
+      - admin
+      - Config
+      - applyChanges
+      - '{"modules":[],"force":false}'
+  changed_when: true

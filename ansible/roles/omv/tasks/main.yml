@@ -1,0 +1,96 @@
+---
+# OMV config-DB converge, driven ONLY through the vendor CLI (docs/design.md:
+# no authored Salt — this is the supported interface):
+#   read:   omv-confdbadm read <model-id>   (JSON; never used for writes)
+#   write:  omv-rpc <service> <method>       (merge semantics + dirty marking)
+#   apply:  handler -> Config applyChanges    (deploys exactly the dirty set)
+# `omv-confdbadm update` is deliberately never used: REPLACE-not-merge and no
+# dirty marking.
+#
+# conf.system.certificate.ssl is NOT managed here — the tls module's renewal
+# script owns the material; see defaults/main.yml for the full exclusion note.
+# Extra objects on the host are never pruned (no destructive pruning).
+
+- name: Read installed OpenMediaVault package version
+  ansible.builtin.command:
+    cmd: dpkg-query --showformat='${Version}' --show openmediavault
+  register: omv_pkg_version
+  changed_when: false
+  check_mode: false
+
+- name: Assert OpenMediaVault 8.x is installed (live converge only)
+  ansible.builtin.assert:
+    that: omv_pkg_version.stdout.startswith('8')
+    fail_msg: >-
+      openmediavault version {{ omv_pkg_version.stdout }} installed, expected 8.x.
+      This role converges an existing OMV 8 NAS (live converge only,
+      docs/design.md); bare-metal rebuild is a runbook, not automation.
+
+- name: Read current state of every managed config object
+  # The email model's stdout contains the stored SMTP password, so that
+  # iteration is masked; everything else stays inspectable.
+  ansible.builtin.command:
+    cmd: omv-confdbadm read {{ item }}
+  loop: "{{ omv_config_objects | list }}"
+  register: omv_reads
+  changed_when: false
+  check_mode: false
+  no_log: "{{ item == omv_email_model }}"
+
+- name: Write singleton objects that drifted from desired state
+  # Desired is a deep subset of current -> in sync, never written. The email
+  # object's password is stripped before compare and write: the vault holds a
+  # placeholder, the DB the real value. Only omv_email_force_rewrite pushes
+  # the vault value (and then the whole email iteration is masked).
+  vars:
+    omv_current: >-
+      {{ omv_reads.results | selectattr('item', 'equalto', item.key)
+         | map(attribute='stdout') | first | from_json }}
+    omv_desired: >-
+      {{ item.value | omv_without('authentication.password')
+         if item.key == omv_email_model and not omv_email_force_rewrite | bool
+         else item.value }}
+    omv_in_sync: "{{ omv_current is mapping and omv_desired | omv_deep_match(omv_current) }}"
+  ansible.builtin.command:
+    argv:
+      - omv-rpc
+      - -u
+      - admin
+      - "{{ omv_rpc_map[item.key].service }}"
+      - "{{ omv_rpc_map[item.key].method }}"
+      - "{{ {'id': item.key, 'data': omv_desired} | to_json }}"
+  loop: "{{ omv_config_objects | dict2items | selectattr('value', 'mapping') | list }}"
+  when: not omv_in_sync | bool
+  notify: Apply OMV configuration changes
+  changed_when: true
+  no_log: "{{ item.key == omv_email_model }}"
+
+- name: Write or create iterable objects that drifted from desired state
+  # Objects are paired with the host by natural key (omv_rpc_map.match_key):
+  # matched objects are updated in place by their live uuid, missing ones are
+  # created with the sentinel uuid (OMV assigns the real uuid — captured
+  # references then need a one-time GUI reconcile). Extra host objects are
+  # never pruned.
+  vars:
+    omv_model: "{{ item.0.key }}"
+    omv_map: "{{ omv_rpc_map[omv_model] }}"
+    omv_desired: "{{ item.1 }}"
+    omv_current: >-
+      {{ omv_reads.results | selectattr('item', 'equalto', omv_model)
+         | map(attribute='stdout') | first | from_json }}
+    omv_matched: >-
+      {{ omv_current | selectattr(omv_map.match_key, 'equalto', omv_desired[omv_map.match_key])
+         | list | first | default(none) }}
+    omv_in_sync: "{{ omv_matched is not none and omv_desired | omv_without('uuid') | omv_deep_match(omv_matched) }}"
+  ansible.builtin.command:
+    argv:
+      - omv-rpc
+      - -u
+      - admin
+      - "{{ omv_map.service if omv_matched is not none else omv_map.create_service }}"
+      - "{{ omv_map.method }}"
+      - "{{ omv_desired | combine({'uuid': omv_matched.uuid if omv_matched is not none else omv_new_object_uuid}) | to_json }}"
+  loop: "{{ omv_config_objects | dict2items | rejectattr('value', 'mapping') | list | subelements('value') }}"
+  when: not omv_in_sync | bool
+  notify: Apply OMV configuration changes
+  changed_when: true
