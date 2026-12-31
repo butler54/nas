@@ -1,0 +1,6 @@
+# Terraform local state + provider caches — never commit these.
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log

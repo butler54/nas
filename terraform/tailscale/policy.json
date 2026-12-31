@@ -1,0 +1,19 @@
+{
+  "tagOwners": {
+    "tag:nas": ["butler54@"]
+  },
+  "acls": [
+    {
+      "action": "accept",
+      "src": ["autogroup:member"],
+      "dst": ["*:*"]
+    }
+  ],
+  "autoApprovers": {
+    "routes": {
+      "192.168.1.0/24": ["tag:nas"],
+      "0.0.0.0/0": ["tag:nas"],
+      "::/0": ["tag:nas"]
+    }
+  }
+}
