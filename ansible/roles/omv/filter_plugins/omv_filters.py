@@ -55,6 +55,29 @@ def omv_without(data, dotted_path):
     return out
 
 
+def omv_merge_write(current, desired):
+    """Deep copy of `current` with `desired` merged over it (desired wins).
+
+    Singleton Config.set writes build the DB element from the payload alone,
+    so the write payload is the freshly read current object with the desired
+    state merged over it: keys the desired state does not model — smb/nfs
+    `shares` children, smartmontools monitor devices, the stored email
+    password — survive the write instead of being reset. Equivalent to
+    `combine(..., recursive=True)`, as a filter so the write payload is
+    testable (tests/test_omv_filters.py). Non-dict `current` (nothing to
+    preserve) yields a deep copy of `desired`. Never mutates the input.
+    """
+    if not isinstance(current, dict) or not isinstance(desired, dict):
+        return copy.deepcopy(desired)
+    out = copy.deepcopy(current)
+    for key, value in desired.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = omv_merge_write(out[key], value)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
 class FilterModule(object):
     """omv role filters."""
 
@@ -63,4 +86,5 @@ class FilterModule(object):
         return {
             "omv_deep_match": omv_deep_match,
             "omv_without": omv_without,
+            "omv_merge_write": omv_merge_write,
         }

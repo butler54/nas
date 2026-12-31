@@ -29,8 +29,11 @@
 omv_new_object_uuid: fa4b1c66-ef79-11e5-87a0-0002b3a176b4
 
 # SMTP password handling: the vault holds a placeholder, the config DB holds
-# the real value. authentication.password is never compared and never written
-# unless omv_email_force_rewrite is true (then the vault value is pushed).
+# the real value. The vault value is only written when
+# omv_email_force_rewrite is true; otherwise authentication.password is
+# stripped from the desired state before compare and write, and the singleton
+# write merges the current object under the desired state, so the stored
+# password is carried through verbatim.
 omv_email_model: conf.system.notification.email
 omv_email_force_rewrite: false
 
@@ -76,8 +79,11 @@ omv_rpc_map:
     service: Config
     method: set
   conf.system.sharedfolder:
+    # rpc/sharemgmt.inc: set() copies the OLD object's privileges over the
+    # params whenever those are non-empty, so privileges can never converge
+    # through set — tasks/main.yml drives them through setPrivileges instead.
     service: ShareMgmt
-    method: setSharedFolder
+    method: set
     create_service: ShareMgmt
     match_key: name
   conf.service.smb.share:
@@ -176,12 +182,15 @@ omv_config_objects:
     unattendedupgrade: true
     notificationschedule: daily
 
+  # `proposed`/`partner` enable Debian's proposed-updates and partner repos —
+  # captured as-is from the live host; set both to false to harden.
   conf.system.apt.distribution:
     proposed: true
     partner: true
 
   # monitor.device / scheduledtests.job are hardware-detected by OMV and
-  # deliberately not managed (the capture records them for reference only).
+  # deliberately not modelled here; the singleton write merges the current
+  # object under the desired state, so they survive every converge.
   conf.service.smartmontools:
     enable: true
     interval: 14400
@@ -303,7 +312,10 @@ omv_config_objects:
       audit: false
       timemachine: true
       timemachinemaxsize: ""
-      macoscompat: false
+      # rpc/smb.inc setShare forces macoscompat when timemachine is enabled
+      # (Time Machine needs the macOS VFS modules) — pinned true to match the
+      # server-side override, otherwise every converge flip-flops.
+      macoscompat: true
       transportencryption: false
       followsymlinks: true
       widelinks: false

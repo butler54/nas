@@ -7,6 +7,10 @@
 # `omv-confdbadm update` is deliberately never used: REPLACE-not-merge and no
 # dirty marking.
 #
+# ShareMgmt.set also creates the shared-folder directory on disk whenever it
+# does not exist (mkdir 0700, then chmod 0775 + setgid + chgrp users) —
+# expected OMV behavior, also on updates of renamed reldirpaths.
+#
 # conf.system.certificate.ssl is NOT managed here — the tls module's renewal
 # script owns the material; see defaults/main.yml for the full exclusion note.
 # Extra objects on the host are never pruned (no destructive pruning).
@@ -36,12 +40,22 @@
   changed_when: false
   check_mode: false
   no_log: "{{ item == omv_email_model }}"
+  # An empty/failed read would otherwise blow up later in from_json with an
+  # unrelated trace — fail here instead. The failed item line (item=<model-id>)
+  # names the model.
+  failed_when: omv_reads.rc != 0 or omv_reads.stdout | trim | length == 0
 
 - name: Write singleton objects that drifted from desired state
-  # Desired is a deep subset of current -> in sync, never written. The email
-  # object's password is stripped before compare and write: the vault holds a
-  # placeholder, the DB the real value. Only omv_email_force_rewrite pushes
-  # the vault value (and then the whole email iteration is masked).
+  # In sync = desired is a deep subset of current -> never written. The write
+  # payload merges the freshly read current object under the desired state
+  # (Config.set builds the DB element from the payload alone, so keys the
+  # desired state does not model — smb/nfs `shares` children, smartmontools
+  # monitor devices — must come from current or they would be erased).
+  # The email object's password is stripped from desired before compare and
+  # merge: the vault holds a placeholder, the DB the real value, so the
+  # merged payload carries the stored password verbatim; only
+  # omv_email_force_rewrite pushes the vault value (and then the whole email
+  # iteration is masked).
   vars:
     omv_current: >-
       {{ omv_reads.results | selectattr('item', 'equalto', item.key)
@@ -50,6 +64,7 @@
       {{ item.value | omv_without('authentication.password')
          if item.key == omv_email_model and not omv_email_force_rewrite | bool
          else item.value }}
+    omv_write_data: "{{ omv_current | omv_merge_write(omv_desired) }}"
     omv_in_sync: "{{ omv_current is mapping and omv_desired | omv_deep_match(omv_current) }}"
   ansible.builtin.command:
     argv:
@@ -58,7 +73,7 @@
       - admin
       - "{{ omv_rpc_map[item.key].service }}"
       - "{{ omv_rpc_map[item.key].method }}"
-      - "{{ {'id': item.key, 'data': omv_desired} | to_json }}"
+      - "{{ {'id': item.key, 'data': omv_write_data} | to_json }}"
   loop: "{{ omv_config_objects | dict2items | selectattr('value', 'mapping') | list }}"
   when: not omv_in_sync | bool
   notify: Apply OMV configuration changes
@@ -68,9 +83,10 @@
 - name: Write or create iterable objects that drifted from desired state
   # Objects are paired with the host by natural key (omv_rpc_map.match_key):
   # matched objects are updated in place by their live uuid, missing ones are
-  # created with the sentinel uuid (OMV assigns the real uuid — captured
-  # references then need a one-time GUI reconcile). Extra host objects are
-  # never pruned.
+  # created with the sentinel uuid. OMV assigns the real uuid on create, never
+  # the pinned one, so the pins in defaults would dangle — the next task
+  # fails the play with the new uuid instead of continuing silently. Extra
+  # host objects are never pruned.
   vars:
     omv_model: "{{ item.0.key }}"
     omv_map: "{{ omv_rpc_map[omv_model] }}"
@@ -91,6 +107,58 @@
       - "{{ omv_map.method }}"
       - "{{ omv_desired | combine({'uuid': omv_matched.uuid if omv_matched is not none else omv_new_object_uuid}) | to_json }}"
   loop: "{{ omv_config_objects | dict2items | rejectattr('value', 'mapping') | list | subelements('value') }}"
+  register: omv_iter_writes
   when: not omv_in_sync | bool
+  notify: Apply OMV configuration changes
+  changed_when: true
+
+- name: Fail the play after a sentinel create (pinned uuid refs now dangle)
+  # OMV assigns a fresh uuid on every create, never the pinned one, so the
+  # omv_config_objects pins and their sharedfolderref references would
+  # silently miss from the next run on. Never continue silently: fail with
+  # the new uuid and update the pins.
+  ansible.builtin.fail:
+    msg: >-
+      Created {{ omv_result.item.0.key }}
+      {{ omv_result.item.1.name | default(omv_result.item.1.sharedfolderref) }}
+      through the sentinel uuid; OMV assigned the new uuid
+      {{ (omv_result.stdout | default('null') | from_json).uuid | default('unknown') }}.
+      Update the pinned uuid in roles/omv/defaults/main.yml
+      (omv_config_objects.{{ omv_result.item.0.key }}) and every reference to
+      it (sharedfolderref in conf.service.smb.share /
+      conf.service.nfs.share), then re-run the play.
+  loop: "{{ omv_iter_writes.results | default([]) }}"
+  loop_control:
+    loop_var: omv_result
+  when:
+    - omv_result is succeeded
+    - omv_new_object_uuid in (omv_result.cmd | default([]) | join(' '))
+
+- name: Converge shared-folder privileges (ShareMgmt.set copies the old ones over)
+  # rpc/sharemgmt.inc: set() overwrites the params privileges with the OLD
+  # object's whenever those are non-empty, so updates through set can never
+  # converge privileges — setPrivileges is the only writable path. The
+  # deep-subset match drives it: a write only happens when the desired
+  # privileges differ from the current matched folder. Unmatched folders
+  # cannot happen here: a sentinel create fails the play one task earlier.
+  vars:
+    omv_current: >-
+      {{ omv_reads.results | selectattr('item', 'equalto', 'conf.system.sharedfolder')
+         | map(attribute='stdout') | first | from_json }}
+    omv_matched: >-
+      {{ omv_current | selectattr('name', 'equalto', item.name) | list | first | default(none) }}
+    omv_privs_in_sync: >-
+      {{ omv_matched is not none
+         and (item.privileges.privilege | default([])) | omv_deep_match(omv_matched.privileges.privilege | default([])) }}
+  ansible.builtin.command:
+    argv:
+      - omv-rpc
+      - -u
+      - admin
+      - ShareMgmt
+      - setPrivileges
+      - "{{ {'uuid': omv_matched.uuid, 'privileges': item.privileges.privilege | default([])} | to_json }}"
+  loop: "{{ omv_config_objects['conf.system.sharedfolder'] }}"
+  when: omv_matched is not none and not omv_privs_in_sync | bool
   notify: Apply OMV configuration changes
   changed_when: true
