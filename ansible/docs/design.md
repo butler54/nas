@@ -15,11 +15,22 @@ Key decisions:
   `~/.config/nas-ansible/vault-pass.sh`). Nothing plaintext is ever committed.
 - **Roles**: common (apt/repos/packages/users/ssh) → storage (assert RAID+XFS)
   → omv (config DB objects) → tailscale (node registration + prefs) → tls
-  (installs the existing `tls/` module) → minio (podman quadlet + buckets) →
+  (installs the existing `tls/` module) → minio (podman units + buckets) →
   node_exporter (package + smartmon textfile) → syncthing (REST-API config).
 - **MinIO image**: pinned to Chainguard cgr.dev/chainguard/minio
   RELEASE.2026-12-21 digest (minio/minio upstream images no longer exist —
   repo archived Apr 2026, Docker Hub repo deleted Sep 2026).
+- **MinIO units, not quadlet (ADR)**: the `minio` role renders the pod +
+  container systemd units itself (Type=forking, podman-generate-systemd
+  shape), with TLS baked into the container unit's ExecStart
+  (`-v /etc/tailscale-certs/minio:/certs:ro` + `--certs-dir /certs`) —
+  exactly the arguments `tls/patch-minio-unit.sh` idempotently enforces,
+  so the weekly tls renewal's re-patch stays a permanent no-op. A quadlet
+  was rejected: the proven self-repair patcher would fight the role over
+  a file it no longer targets. The container unit `BindsTo` the pod unit
+  (not the reverse), so both units are enabled and started explicitly;
+  the container unit renders 0640 root:root (its ExecStart embeds the
+  vault credentials), the credential-free pod unit 0644.
 - **Terraform**: `terraform/tailscale/` — official provider, ACL/DNS/auth-key/
   route-enablement; state backend = MinIO `tfstate` bucket (S3 endpoint
   https://nas.story-beta.ts.net:9000), credentials from env, never in repo.
