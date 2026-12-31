@@ -29,8 +29,9 @@ syncthing_api_wait_timeout: 120
 # rebuilt host regenerates config.xml with syncthing's DEFAULT 127.0.0.1
 # bind until the GUI converge rewrites it. A candidate is only recorded
 # in syncthing_api_host after it answers an authenticated
-# /rest/system/status request with the config.xml API key, so
-# reachability alone never selects an endpoint.
+# /rest/system/status request with the config.xml API key and proves it
+# is this host's Syncthing instance by reporting the expected device ID
+# (myID), so reachability or a bare 200 never selects an endpoint.
 syncthing_api_candidate_hosts:
   - "{{ nas_tailscale_ip }}"
   - 127.0.0.1

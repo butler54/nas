@@ -17,9 +17,10 @@ inventory/group_vars/nas/main.yml and the role defaults) and pins:
   must not shadow the role-default folder/device tables;
 - the API-wait/converge path is bind-agnostic (tries the tailscale IP
   and loopback, REST modules speak to the probed syncthing_api_host),
-  authenticates each candidate with the config.xml API key before
-  selecting it, stops trying candidates once one authenticates, and
-  survives check mode (pre-seeded facts, gated probes/assert);
+  authenticates each candidate with the config.xml API key and verifies
+  the response myID against syncthing_my_device_id before selecting it,
+  stops trying candidates once one authenticates, and survives check
+  mode (pre-seeded facts, gated probes/assert);
 - the identity seed is installed only as a complete pair (a lone cert.pem
   or key.pem fails the run before anything is written);
 - folder type/paused are opt-in per folder, never forced;
@@ -217,9 +218,13 @@ def test_rest_calls_use_the_probed_api_host():
         assert task["delay"] == 5
         assert task["until"]
         assert task["failed_when"] is False
+        # A 200 that merely accepts the key is not identity: the
+        # responder must report this host's expected device ID.
+        assert "json.myID" in task["until"]
+        assert "syncthing_my_device_id" in task["until"]
     # The HTTPS probe keeps validate_certs false: the LE SAN is the ts.net
-    # name while the API is reached by IP. The API key, not the
-    # certificate, authenticates the endpoint.
+    # name while the API is reached by IP. The response myID, not the
+    # certificate or the bare 200, authenticates the endpoint.
     https_mod = probes[0]["ansible.builtin.uri"]
     assert https_mod["url"].startswith("https://")
     assert https_mod["validate_certs"] is False
@@ -240,6 +245,9 @@ def test_rest_calls_use_the_probed_api_host():
     }
     assert any("syncthing_candidate_https_probe.status" in str(c)
                for c in https_select["when"])
+    assert any("syncthing_candidate_https_probe.json.myID" in str(c)
+               and "syncthing_my_device_id" in str(c)
+               for c in https_select["when"])
     http_select = candidate[task_index(
         candidate, "Select {{ item }} (loopback HTTP)")]
     assert http_select["ansible.builtin.set_fact"] == {
@@ -249,6 +257,9 @@ def test_rest_calls_use_the_probed_api_host():
     }
     assert any("syncthing_candidate_http_probe.status" in str(c)
                for c in http_select["when"])
+    assert any("syncthing_candidate_http_probe.json.myID" in str(c)
+               and "syncthing_my_device_id" in str(c)
+               for c in http_select["when"])
 
     # api-wait.yml runs twice per converge, so the selection must be
     # reset at the start of each pass or the post-restart re-probe would
@@ -257,6 +268,29 @@ def test_rest_calls_use_the_probed_api_host():
         wait, "Reset the API endpoint selection for this discovery pass")]
     assert reset["ansible.builtin.set_fact"] == {
         "syncthing_api_selected": False}
+
+
+def test_probe_verifies_server_device_id():
+    # A process that accepts the API key and returns 200 is not thereby
+    # the Syncthing API: the response must carry this host's expected
+    # device ID (myID) both for the retry loop and for selection, or the
+    # candidate is never recorded in syncthing_api_host and the module
+    # calls never send it the GUI password hash.
+    candidate = load_tasks("api-wait-candidate")
+    for probe in ("syncthing_candidate_https_probe",
+                  "syncthing_candidate_http_probe"):
+        task = next(t for t in candidate
+                    if t.get("register") == probe)
+        assert "json.myID" in task["until"]
+        assert "syncthing_my_device_id" in task["until"]
+    for name, probe in (("Select {{ item }} (HTTPS)",
+                         "syncthing_candidate_https_probe"),
+                        ("Select {{ item }} (loopback HTTP)",
+                         "syncthing_candidate_http_probe")):
+        select = candidate[task_index(candidate, name)]
+        assert any(f"{probe}.json.myID" in str(c)
+                   and "syncthing_my_device_id" in str(c)
+                   for c in select["when"])
 
 
 def test_api_wait_is_check_mode_safe():
@@ -463,6 +497,7 @@ def main():
         test_gui_binds_a_single_tailscale_address,
         test_group_vars_do_not_shadow_role_defaults,
         test_rest_calls_use_the_probed_api_host,
+        test_probe_verifies_server_device_id,
         test_api_wait_is_check_mode_safe,
         test_uid_assert_is_guarded,
         test_identity_seed_is_installed_only_as_a_pair,

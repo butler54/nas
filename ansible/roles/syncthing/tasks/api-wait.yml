@@ -18,10 +18,14 @@
 #
 # Identity, not reachability: a candidate is selected only after an
 # authenticated GET /rest/system/status with the API key read from
-# config.xml succeeds. The old unauthenticated health probe accepted any
-# HTTP 200, so a local process that bound the GUI port while syncthing
-# was down could impersonate the API and receive the GUI password hash
-# and API key from the module calls. The API key is read on the host
+# config.xml whose JSON body reports the expected device ID
+# (myID == syncthing_my_device_id). The key proves the caller; myID
+# proves the responder is the Syncthing instance whose identity was
+# seeded from the vault. The old unauthenticated health probe accepted
+# any HTTP 200, so a local process that bound the GUI port while
+# syncthing was down could impersonate the API and receive the GUI
+# password hash and API key from the module calls; a 200 that merely
+# accepts the key is still not identity. The API key is read on the host
 # (slurp, no_log) and is only sent to the candidate being probed;
 # plaintext HTTP is allowed only for the loopback candidates in
 # syncthing_api_plaintext_hosts, where it never leaves the host.
@@ -118,6 +122,7 @@
       No Syncthing REST API endpoint on
       {{ syncthing_api_candidate_hosts | join(', ') }}:{{ syncthing_gui_port }}
       authenticated with the API key from
-      {{ syncthing_state_dir }}/config.xml — check
+      {{ syncthing_state_dir }}/config.xml and reported device ID
+      {{ syncthing_my_device_id }} — check
       systemctl status syncthing@{{ syncthing_user }}.
   when: not ansible_check_mode

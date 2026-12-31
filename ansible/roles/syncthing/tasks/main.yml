@@ -20,17 +20,21 @@
 # address and protocol the running service speaks into the
 # syncthing_api_host / syncthing_api_tls facts, and the modules connect
 # with them. A candidate is only selected after an authenticated
-# /rest/system/status request with the config.xml API key, so a local
-# process cannot impersonate the API; plaintext HTTP is only accepted on
-# loopback, where the credential never leaves the host. The GUI converge
-# is what flips tls on; its restart handler re-binds the GUI and the
-# second probe re-detects the endpoint — the first converge migrates
-# http→https, every later run speaks https end to end. validate_certs is
-# false throughout: the LE certificate is issued for {{ tls_hostname }}
-# while the API is contacted via the IP in syncthing_api_host, so
-# hostname validation cannot succeed; the API key authenticates the
-# caller instead. The module calls read it on the host via config_path;
-# api-wait.yml reads it with no_log for the discovery probes.
+# /rest/system/status request with the config.xml API key whose response
+# reports the expected device ID (myID), so a local process cannot
+# impersonate the API by merely accepting the key and returning 200;
+# plaintext HTTP is only accepted on loopback, where the credential
+# never leaves the host. The GUI converge is what flips tls on; its
+# restart handler re-binds the GUI and the second probe re-detects the
+# endpoint — the first converge migrates http→https, every later run
+# speaks https end to end. validate_certs is false throughout: the LE
+# certificate is issued for {{ tls_hostname }} while the API is
+# contacted via the IP in syncthing_api_host, so hostname validation
+# cannot succeed; the API key authenticates the caller, and the myID
+# check in api-wait.yml authenticates the server before any module call
+# sends it the GUI password hash. The module calls read the key on the
+# host via config_path; api-wait.yml reads it with no_log for the
+# discovery probes.
 #
 # Folders, devices and memberships are converged with state: present only —
 # nothing is ever pruned, and a folder whose devices list is still
