@@ -3,9 +3,6 @@
   ansible.builtin.systemd:
     daemon_reload: true
 
-- name: Reload monit
-  # monit's own reload (same intent as deploy.sh's
-  # `systemctl reload monit || systemctl restart monit`): pick up the new
-  # check without a monitoring gap. Fails loudly if the daemon is down.
-  ansible.builtin.command: monit reload
+- name: Reload monit (restart fallback as in tls/deploy.sh — Inkling review #4)
+  ansible.builtin.shell: systemctl reload monit || systemctl restart monit
   changed_when: true

@@ -60,5 +60,9 @@
 
 - name: Run the renewal script once (self-idempotent; installs the initial certificate)
   ansible.builtin.command: /usr/local/sbin/tls-cert-renew.sh
+  environment:
+    # group_vars owns the hostname (Inkling review #7); the script defaults
+    # to the same value, but pass it explicitly so the two cannot drift.
+    TS_HOSTNAME: "{{ tls_hostname }}"
   register: tls_renew_run
   changed_when: "'nothing to do' not in tls_renew_run.stdout"

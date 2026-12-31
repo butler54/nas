@@ -5,3 +5,20 @@
 # already-registered node — this role skips `tailscale up` there.
 tailscale_node_tags:
   - nas
+
+# Fresh-registration semantics (Inkling review #5): this is permanent
+# infrastructure — never ephemeral (an ephemeral node vanishes from the
+# tailnet when offline), and preauthorized (no manual admin-console
+# approval step during a rebuild).
+tailscale_oauth_ephemeral: false
+tailscale_oauth_preauthorized: true
+
+# The state-file hash must not churn on every converge (Inkling review #3):
+# an already-registered node passes an empty authkey here, which differs
+# from the secret hashed at original registration.
+tailscale_auth_key_in_state: false
+
+# Fail-closed override (Inkling review #6): a probe false-negative must
+# NEVER implicitly re-register a live node. Set this explicitly to true
+# (and provide the vault secret) to force a fresh registration.
+tailscale_force_reregister: false

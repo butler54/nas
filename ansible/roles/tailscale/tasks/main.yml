@@ -3,29 +3,42 @@
 # auth keys, route enablement) is owned by terraform/tailscale; this role
 # does not manage `tailscale serve` or certificates (that is the tls role).
 
-- name: Probe current tailscale registration state
-  ansible.builtin.command: tailscale status --json
+- name: Probe current tailscale registration state (parsed, timed, fail-closed)
+  ansible.builtin.command:
+    cmd: timeout 10 tailscale status --json
   changed_when: false
   failed_when: false
   register: tailscale_status_probe
 
 - name: Record whether the node is already registered with the tailnet
+  vars:
+    # Parse the JSON and read BackendState exactly (Inkling review #6):
+    # no regex over pretty-printed output, no rc-only checks.
+    probe_state: >-
+      {{ (tailscale_status_probe.stdout | from_json).BackendState | default('') }}
   ansible.builtin.set_fact:
-    # Same check the proven tls module uses (tls/renew.sh wait_for_tailnet):
-    # BackendState must be Running — NeedsLogin/Stopped/Starting all mean
-    # "not registered".
-    tailscale_registered: >-
-      {{ tailscale_status_probe.rc == 0
-         and (tailscale_status_probe.stdout is search('"BackendState": *"Running"')) | bool }}
+    tailscale_registered: "{{ tailscale_status_probe.rc == 0 and probe_state == 'Running' }}"
+
+- name: Fail closed on an unreadable or non-Running probe state
+  ansible.builtin.fail:
+    msg: >-
+      tailscale status is not reporting BackendState=Running (rc={{ tailscale_status_probe.rc }},
+      state='{{ probe_state | default('<unparseable>') }}'). This node is either not
+      registered or the daemon is mid-restart. This role will NOT implicitly
+      register or re-register a node from a failed probe. If a fresh
+      registration is genuinely intended, set tailscale_force_reregister: true
+      and put the tskey-client-... secret in vault variable 'tailscale_oauth_secret'.
+  when:
+    - not tailscale_registered | bool
+    - not tailscale_force_reregister | bool
 
 - name: Require an OAuth client secret for a fresh registration
   ansible.builtin.fail:
     msg: >-
-      tailscale status does not report BackendState=Running, so this node
-      needs a fresh tailnet registration, and no usable OAuth client secret
-      is available. Put the tskey-client-... secret in the vault variable
-      'tailscale_oauth_secret' (inventory/group_vars/nas/vault.yml) and
-      re-run this playbook.
+      A fresh tailnet registration is required (tailscale_force_reregister or
+      unregistered node) but no usable OAuth client secret is available.
+      Put the tskey-client-... secret in vault variable
+      'tailscale_oauth_secret' (inventory/group_vars/nas/vault.yml) and re-run.
   when:
     - not tailscale_registered | bool
     - tailscale_oauth_secret is not defined or not tailscale_oauth_secret.startswith('tskey-')
@@ -45,3 +58,6 @@
     tailscale_authkey: "{{ '' if tailscale_registered | bool else tailscale_oauth_secret }}"
     tailscale_up_skip: "{{ tailscale_registered | bool }}"
     tailscale_tags: "{{ tailscale_node_tags }}"
+    tailscale_oauth_ephemeral: "{{ tailscale_oauth_ephemeral }}"
+    tailscale_oauth_preauthorized: "{{ tailscale_oauth_preauthorized }}"
+    tailscale_auth_key_in_state: "{{ tailscale_auth_key_in_state }}"

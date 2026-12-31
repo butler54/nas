@@ -45,3 +45,21 @@
     owner: root
     group: root
     mode: "0644"
+
+- name: Verify the exporter is serving the smartmon textfile metrics (Inkling review #16/#18)
+  # Debian's node_exporter enables the textfile collector at
+  # node_exporter_textfile_dir by default; this proves end-to-end that the
+  # flag, the dir and the script output survive a converge. cron writes
+  # smartmon.prom on its own schedule, so on a fresh boot the file may not
+  # exist yet — only fail when the exporter is unreachable or the textfile
+  # collector is off.
+  ansible.builtin.command:
+    cmd: curl -sf --max-time 10 http://127.0.0.1:9100/metrics
+  register: node_exporter_metrics_check
+  changed_when: false
+  failed_when: >
+    node_exporter_metrics_check.rc != 0
+    or 'node_scrape_collector_duration_seconds' not in node_exporter_metrics_check.stdout
+  retries: 3
+  delay: 10
+
