@@ -6,10 +6,10 @@
 # (syncthing_cert_b64, syncthing_key_b64, syncthing_gui_user,
 # syncthing_gui_password_hash) come from vault.yml.
 #
-# PRECEDENCE TRAP: group_vars/nas/main.yml still carries the placeholder
-# lines `syncthing_folders: []` and `syncthing_devices: []`. Group vars
-# beat role defaults, so those two lines must be removed for the tables
-# below to take effect (called out in the role's PR).
+# The folder/device tables below are the source of truth. group_vars must
+# never define syncthing_folders/syncthing_devices: group vars beat role
+# defaults and would silently shadow these tables into a no-op converge
+# (pinned by tests/test_syncthing_role.py).
 
 # The account the service runs as; uid pinned from the live capture and
 # asserted in tasks/main.yml — drift must fail the play loudly instead of
@@ -45,6 +45,12 @@ syncthing_devices:
 # idempotent. An empty list means "not captured yet": the existing
 # membership is left untouched. This role never prunes — no folder, device
 # or membership is ever removed (state: absent is never used).
+#
+# `type` and `paused` are deliberately NOT defaulted: they are opt-in per
+# folder (item.type / item.paused). Forcing sendreceive/unpaused would
+# flip live receiveonly/paused folders; omitting them preserves whatever
+# the running config has (all live folders are sendreceive/unpaused per
+# the capture, so the fields stay unset here).
 syncthing_folders:
   - id: cohrf-mzys2
     label: security

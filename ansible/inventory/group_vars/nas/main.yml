@@ -74,10 +74,10 @@ smartmon_cron: "*/5 * * * * root /usr/local/bin/smartmon.sh"
 # --- syncthing -----------------------------------------------------------
 syncthing_user: syncthing
 syncthing_state_dir: /home/syncthing/.local/state/syncthing
-syncthing_gui_address: "127.0.0.1:8384,{{ nas_tailscale_ip }}:8384"
+# syncthing's GUI binds exactly ONE address; the tailscale IP covers tailnet
+# + local access while dropping LAN exposure (was 0.0.0.0:8384).
+syncthing_gui_address: "{{ nas_tailscale_ip }}:8384"
 syncthing_gui_tls: true
-syncthing_folders: []   # populated from capture in role defaults (10 folders)
-syncthing_devices: []   # populated from capture in role defaults (4 peers)
 
 # --- tls -----------------------------------------------------------------
 tls_hostname: nas.story-beta.ts.net
