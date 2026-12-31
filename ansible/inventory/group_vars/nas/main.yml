@@ -1,0 +1,84 @@
+---
+# Non-secret desired state for the NAS. Secrets live in vault.yml (encrypted).
+# Source of truth: docs/capture/nas-state-20261231.txt (live capture, sanitized).
+
+nas_hostname: nas
+nas_domainname: thebutlers.me
+nas_timezone: Australia/Melbourne
+nas_tailscale_ip: 100.102.229.31
+
+# --- packages -----------------------------------------------------------
+nas_extra_packages:
+  - atop
+  - htop
+  - iotop
+  - git
+  - screen
+  - vim
+  - python3-pip
+  - prometheus-node-exporter
+  - podman
+  - tailscale
+  - syncthing
+  - mdadm
+  - nfs-kernel-server
+  - smartmontools
+  - unattended-upgrades
+  - openmediavault-usbbackup
+
+nas_third_party_repos:
+  tailscale:
+    types: [deb]
+    uris: https://pkgs.tailscale.com/stable/debian
+    suites: [trixie]
+    components: [main]
+    signed_by: https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg
+  syncthing:
+    types: [deb]
+    uris: https://apt.syncthing.net/
+    suites: [syncthing]
+    components: [stable]
+    signed_by: https://syncthing.net/release-key.gpg
+
+# --- storage (ASSERTED, never created) -----------------------------------
+nas_mdadm_array:
+  name: md0
+  level: 5
+  uuid: ff9c6172:784fd26f:cbd1226f:60225b77
+  devices_present_required: 4
+nas_filesystem_uuid: b2ba6950-2f88-441c-b297-959b469c8b9c
+nas_data_mount: /srv/dev-disk-by-uuid-b2ba6950-2f88-441c-b297-959b469c8b9c
+
+# --- tailscale -----------------------------------------------------------
+tailscale_advertise_routes:
+  - 0.0.0.0/0
+  - ::/0
+  - 192.168.1.0/24
+tailscale_accept_routes: false
+
+# --- minio ---------------------------------------------------------------
+minio_image: "cgr.dev/chainguard/minio@sha256:b0fc52c15a40ea904b64ee10dbc6a4c2031c7244b3b73c9c4147f05ae712e6f5"
+minio_data_dir: "{{ nas_data_mount }}/s3"
+minio_api_port: 9000
+minio_console_port: 9001
+minio_tls_hostname: nas.story-beta.ts.net
+minio_server_url: "https://nas.story-beta.ts.net:9000"
+minio_browser_redirect_url: "https://nas.story-beta.ts.net:9001"
+minio_buckets:
+  - tfstate
+
+# --- node exporter -------------------------------------------------------
+node_exporter_textfile_dir: /var/lib/prometheus/node-exporter
+smartmon_cron: "*/5 * * * * root /usr/local/bin/smartmon.sh"
+
+# --- syncthing -----------------------------------------------------------
+syncthing_user: syncthing
+syncthing_state_dir: /home/syncthing/.local/state/syncthing
+syncthing_gui_address: "127.0.0.1:8384,{{ nas_tailscale_ip }}:8384"
+syncthing_gui_tls: true
+syncthing_folders: []   # populated from capture in role defaults (10 folders)
+syncthing_devices: []   # populated from capture in role defaults (4 peers)
+
+# --- tls -----------------------------------------------------------------
+tls_hostname: nas.story-beta.ts.net
+tls_module_dir: "{{ playbook_dir }}/../tls"

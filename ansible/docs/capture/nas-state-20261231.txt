@@ -1,0 +1,563 @@
+### OMV OBJECTS (sanitized)
+--- conf.system.network.dns
+{
+ "hostname": "nas",
+ "domainname": "thebutlers.me"
+}
+--- conf.system.time
+{
+ "timezone": "Australia/Melbourne",
+ "ntp": {
+  "enable": true,
+  "timeservers": "pool.ntp.org",
+  "clients": ""
+ }
+}
+--- conf.system.email
+  (unreadable)
+--- conf.webadmin
+{
+ "port": 80,
+ "enablessl": true,
+ "sslport": 443,
+ "forcesslonly": true,
+ "sslcertificateref": "f010e2b6-b710-424c-9e68-350a878eedd4",
+ "timeout": 60
+}
+--- conf.service.ssh
+{
+ "enable": true,
+ "port": 22,
+ "passwordauthentication": "<redacted>",
+ "pubkeyauthentication": true,
+ "permitrootlogin": true,
+ "tcpforwarding": false,
+ "compression": false,
+ "extraoptions": ""
+}
+--- conf.service.smb
+{
+ "enable": true,
+ "workgroup": "WORKGROUP",
+ "serverstring": "%h server",
+ "loglevel": 0,
+ "usesendfile": true,
+ "aio": true,
+ "timeserver": false,
+ "winssupport": false,
+ "winsserver": "",
+ "homesenable": false,
+ "homesbrowseable": true,
+ "homesrecyclebin": false,
+ "homesmacoscompat": false,
+ "homesinheritacls": false,
+ "homesinheritpermissions": false,
+ "homesextraoptions": "",
+ "homesfollowsymlinks": true,
+ "homeswidelinks": false,
+ "netbios": false,
+ "minprotocol": "SMB2",
+ "extraoptions": "",
+ "shares": {
+  "share": [
+   {
+    "uuid": "2e44fc50-8038-4082-a839-ab3ea1f1453c",
+    "enable": true,
+    "sharedfolderref": "e50e9641-2096-4df3-a740-500eebc3b5ad",
+    "comment": "",
+    "guest": "no",
+    "readonly": false,
+    "browseable": true,
+    "recyclebin": false,
+    "recyclemaxsize": 0,
+    "recyclemaxage": 0,
+    "hidedotfiles": true,
+    "inheritacls": true,
+    "inheritpermissions": false,
+    "easupport": false,
+    "storedosattributes": false,
+    "hostsallow": "",
+    "hostsdeny": "",
+    "audit": false,
+    "timemachine": true,
+    "extraoptions": "",
+    "transportencryption": false,
+    "followsymlinks": true,
+    "widelinks": false,
+    "timemachinemaxsize": "",
+    "macoscompat": false
+   }
+  ]
+ }
+}
+--- conf.service.smb.share
+[
+ {
+  "uuid": "2e44fc50-8038-4082-a839-ab3ea1f1453c",
+  "enable": true,
+  "sharedfolderref": "e50e9641-2096-4df3-a740-500eebc3b5ad",
+  "comment": "",
+  "guest": "no",
+  "readonly": false,
+  "browseable": true,
+  "recyclebin": false,
+  "recyclemaxsize": 0,
+  "recyclemaxage": 0,
+  "hidedotfiles": true,
+  "inheritacls": true,
+  "inheritpermissions": false,
+  "easupport": false,
+  "storedosattributes": false,
+  "hostsallow": "",
+  "hostsdeny": "",
+  "audit": false,
+  "macoscompat": false,
+  "timemachine": true,
+  "timemachinemaxsize": "",
+  "transportencryption": false,
+  "followsymlinks": true,
+  "widelinks": false,
+  "extraoptions": ""
+ }
+]
+--- conf.service.nfs
+{
+ "enable": true,
+ "versions": "3,4,4.1,4.2",
+ "shares": {
+  "share": [
+   {
+    "uuid": "cb3f2442-21c5-4021-abbe-83376aa78c35",
+    "sharedfolderref": "6b6d0192-4182-4ac4-83b8-0e25401bffb4",
+    "mntentref": "db18ec8e-092e-4bc1-b534-490fb9da393c",
+    "client": " 192.168.1.30/32",
+    "options": "rw",
+    "comment": "",
+    "extraoptions": "subtree_check,insecure"
+   }
+  ]
+ }
+}
+--- conf.service.nfs.share
+[
+ {
+  "uuid": "cb3f2442-21c5-4021-abbe-83376aa78c35",
+  "sharedfolderref": "6b6d0192-4182-4ac4-83b8-0e25401bffb4",
+  "mntentref": "db18ec8e-092e-4bc1-b534-490fb9da393c",
+  "client": " 192.168.1.30/32",
+  "options": "rw",
+  "comment": "",
+  "extraoptions": "subtree_check,insecure"
+ }
+]
+--- conf.system.sharedfolder
+[
+ {
+  "uuid": "e50e9641-2096-4df3-a740-500eebc3b5ad",
+  "name": "photos",
+  "comment": "",
+  "mntentref": "15c22051-11a4-4120-9b6e-0e7f5ca7cdb1",
+  "reldirpath": "photos/",
+  "privileges": {
+   "privilege": [
+    {
+     "type": "user",
+     "name": "chris",
+     "perms": 7
+    }
+   ]
+  }
+ },
+ {
+  "uuid": "cbcf5f6c-0bb4-4645-ab5a-9ae47d29670c",
+  "name": "phd_backups",
+  "comment": "",
+  "mntentref": "15c22051-11a4-4120-9b6e-0e7f5ca7cdb1",
+  "reldirpath": "phd_backups/",
+  "privileges": {
+   "privilege": []
+  }
+ },
+ {
+  "uuid": "c0c2cae4-c8ed-41bf-b260-da57264ae8ab",
+  "name": "syncthing",
+  "comment": "",
+  "mntentref": "15c22051-11a4-4120-9b6e-0e7f5ca7cdb1",
+  "reldirpath": "syncthing/",
+  "privileges": {
+   "privilege": []
+  }
+ },
+ {
+  "uuid": "ffdefeb9-85e4-4a51-b7f2-804d44cc7f94",
+  "name": "Config",
+  "comment": "",
+  "mntentref": "15c22051-11a4-4120-9b6e-0e7f5ca7cdb1",
+  "reldirpath": "Config/",
+  "privileges": {
+   "privilege": []
+  }
+ },
+ {
+  "uuid": "e05e70b1-3ebd-4cac-989b-e8b93177faf2",
+  "name": "Movies",
+  "comment": "",
+  "mntentref": "15c22051-11a4-4120-9b6e-0e7f5ca7cdb1",
+  "reldirpath": "Movies/",
+  "privileges": {
+   "privilege": []
+  }
+ },
+ {
+  "uuid": "65e6ddc9-1fd0-49aa-a598-a11d7ede6f86",
+  "name": "TV",
+  "comment": "",
+  "mntentref": "15c22051-11a4-4120-9b6e-0e7f5ca7cdb1",
+  "reldirpath": "TV/",
+  "privileges": {
+   "privilege": []
+  }
+ },
+ {
+  "uuid": "eb7efd04-97da-41e7-9a4a-db2f465b1416",
+  "name": "Music",
+  "comment": "",
+  "mntentref": "15c22051-11a4-4120-9b6e-0e7f5ca7cdb1",
+  "reldirpath": "Music/",
+  "privileges": {
+   "privilege": []
+  }
+ },
+ {
+  "uuid": "9e4a0db2-2294-4cf0-835a-1f0a26b69d5e",
+  "name": "curated_photos",
+  "comment": "",
+  "mntentref": "15c22051-11a4-4120-9b6e-0e7f5ca7cdb1",
+  "reldirpath": "curated_photos/",
+  "privileges": {
+   "privilege": []
+  }
+ },
+ {
+  "uuid": "0ecc9823-0c9b-4ba1-ba33-f72d6e8700f2",
+  "name": "home_assistant",
+  "comment": "",
+  "mntentref": "15c22051-11a4-4120-9b6e-0e7f5ca7cdb1",
+  "reldirpath": "home_assistant/",
+  "privileges": {
+   "privilege": []
+  }
+ },
+ {
+  "uuid": "9cdb44f0-7b0d-40c1-b087-e36bef788005",
+  "name": "monitoring",
+  "comment": "",
+  "mntentref": "15c22051-11a4-4120-9b6e-0e7f5ca7cdb1",
+  "reldirpath": "monitoring/",
+  "privileges": {
+   "privilege": []
+  }
+ },
+ {
+  "uuid": "6b6d0192-4182-4ac4-83b8-0e25401bffb4",
+  "name": "kube-nfs",
+  "comment": "",
+  "mntentref": "15c22051-11a4-4120-9b6e-0e7f5ca7cdb1",
+  "reldirpath": "kube-nfs/",
+  "privileges": {
+   "privilege": []
+  }
+ },
+ {
+  "uuid": "ee1ba5a1-707b-4ae2-afc8-e9bbc0c133ec",
+  "name": "s3",
+  "comment": "",
+  "mntentref": "15c22051-11a4-4120-9b6e-0e7f5ca7cdb1",
+  "reldirpath": "s3/",
+  "privileges": {
+   "privilege": []
+  }
+ }
+]
+--- conf.service.smartmontools
+{
+ "enable": true,
+ "interval": 14400,
+ "powermode": "never",
+ "tempdiff": 0,
+ "tempmax": 0,
+ "monitor": {
+  "device": [
+   {
+    "uuid": "d0a53dfe-9f0e-4f8e-97ce-238533bec2c8",
+    "enable": true,
+    "devicefile": "/dev/disk/by-id/usb-HP_iLO_Internal_SD-CARD_000002660A01-0:0",
+    "devicetype": "sat",
+    "tempdiff": 0,
+    "tempmax": 0
+   },
+   {
+    "uuid": "c7839c4b-099a-45e3-9a80-0630d411c5d8",
+    "enable": true,
+    "devicefile": "/dev/disk/by-id/ata-WDC_WD40EFRX-68WT0N0_WD-WCC4E3DCF38Y",
+    "devicetype": "",
+    "tempdiff": 0,
+    "tempmax": 0
+   },
+   {
+    "uuid": "f69c0f50-1c70-488e-b75c-a55722ab22f4",
+    "enable": true,
+    "devicefile": "/dev/disk/by-id/ata-WDC_WD40EFRX-68WT0N0_WD-WCC4E0TZK938",
+    "devicetype": "",
+    "tempdiff": 0,
+    "tempmax": 0
+   },
+   {
+    "uuid": "5be3b889-17af-4e75-9921-6e3c273003db",
+    "enable": true,
+    "devicefile": "/dev/disk/by-id/ata-WDC_WD40EFRX-68WT0N0_WD-WCC4E4TD3TLS",
+    "devicetype": "",
+    "tempdiff": 0,
+    "tempmax": 0
+   },
+   {
+    "uuid": "634a8d65-9e6d-4f9b-960d-66482a184cdb",
+    "enable": true,
+    "devicefile": "/dev/disk/by-id/ata-WDC_WD40EFRX-68WT0N0_WD-WCC4E6XS8DZV",
+    "devicetype": "",
+    "tempdiff": 0,
+    "tempmax": 0
+   },
+   {
+    "uuid": "58dbcb74-6616-4978-bcb4-a06755aaef67",
+    "enable": true,
+    "devicefile": "/dev/disk/by-id/ata-WDC_WD40EFPX-68C6CN0_WD-WX42D5407UP8",
+    "devicetype": "",
+    "tempdiff": 0,
+    "tempmax": 0
+   }
+  ]
+ },
+ "scheduledtests": {
+  "job": []
+ }
+}
+--- conf.system.powermngmnt
+{
+ "cpufreqgovernor": "",
+ "powerbtn": "nothing",
+ "standbymode": "poweroff"
+}
+--- conf.system.apt.updates
+{
+ "unattendedupgrade": true,
+ "notificationschedule": "daily"
+}
+--- conf.system.apt.distribution
+{
+ "proposed": true,
+ "partner": true
+}
+--- conf.system.filesystem.mountpoint
+[
+ {
+  "uuid": "15c22051-11a4-4120-9b6e-0e7f5ca7cdb1",
+  "fsname": "/dev/disk/by-uuid/b2ba6950-2f88-441c-b297-959b469c8b9c",
+  "dir": "/srv/dev-disk-by-uuid-b2ba6950-2f88-441c-b297-959b469c8b9c",
+  "type": "xfs",
+  "opts": "defaults,nofail,usrquota,grpquota,inode64",
+  "freq": 0,
+  "passno": 2,
+  "hidden": false,
+  "usagewarnthreshold": 85,
+  "comment": ""
+ },
+ {
+  "uuid": "db18ec8e-092e-4bc1-b534-490fb9da393c",
+  "fsname": "/srv/dev-disk-by-uuid-b2ba6950-2f88-441c-b297-959b469c8b9c/kube-nfs/",
+  "dir": "/export/kube-nfs",
+  "type": "none",
+  "opts": "bind,nofail",
+  "freq": 0,
+  "passno": 0,
+  "hidden": false,
+  "usagewarnthreshold": 0,
+  "comment": ""
+ }
+]
+--- conf.system.certificate.ssl
+[
+ {
+  "uuid": "f010e2b6-b710-424c-9e68-350a878eedd4",
+  "certificate": "<redacted-pem>",
+  "privatekey": "<redacted>",
+  "comment": "Tailscale (Let's Encrypt) nas.story-beta.ts.net - auto-renewed"
+ }
+]
+--- conf.system.usermngmnt.user
+[
+ {
+  "uuid": "2cf7afaa-e158-4e85-b0f8-5c7ec72819b2",
+  "name": "chris",
+  "email": "chris@thebutlers.me",
+  "disallowusermod": false,
+  "sshpubkeys": {
+   "sshpubkey": []
+  }
+ },
+ {
+  "uuid": "521b9c54-4a4c-42ae-a6f3-d3535402d312",
+  "name": "bron",
+  "email": "bronwyn@thebutlers.me",
+  "disallowusermod": false,
+  "sshpubkeys": {
+   "sshpubkey": []
+  }
+ },
+ {
+  "uuid": "07e1f44a-8812-4b2f-9d7c-1d889dfe7083",
+  "name": "plex",
+  "email": "",
+  "disallowusermod": false,
+  "sshpubkeys": {
+   "sshpubkey": []
+  }
+ },
+ {
+  "uuid": "d3a68910-5cfd-4ba7-a96a-1a71d4b783c0",
+  "name": "syncthing",
+  "email": "",
+  "disallowusermod": false,
+  "sshpubkeys": {
+   "sshpubkey": []
+  }
+ }
+]
+--- conf.system.usermngmnt.group
+[]
+--- conf.system.usermngmnt.homedirectory
+  (unreadable)
+### SMARTMON SCRIPT
+#!/bin/bash
+# SMART metrics collection script for Prometheus node_exporter textfile collector
+# Outputs metrics to /var/lib/prometheus/node-exporter/smartmon.prom
+
+set -eu
+
+OUTPUT_FILE="/var/lib/prometheus/node-exporter/smartmon.prom"
+SMARTCTL="/usr/sbin/smartctl"
+
+# Temporary file for atomic write
+TEMP_FILE=$(mktemp)
+trap "rm -f $TEMP_FILE" EXIT
+
+# Get list of devices
+DEVICES=$($SMARTCTL --scan | awk '{print $1}')
+
+{
+    echo "# HELP smartmon_device_smart_healthy SMART health status (1 = healthy, 0 = unhealthy)"
+    echo "# TYPE smartmon_device_smart_healthy gauge"
+
+    echo "# HELP smartmon_device_temperature_celsius Drive temperature in Celsius"
+    echo "# TYPE smartmon_device_temperature_celsius gauge"
+
+    echo "# HELP smartmon_device_reallocated_sector_count Count of reallocated sectors"
+    echo "# TYPE smartmon_device_reallocated_sector_count gauge"
+
+    echo "# HELP smartmon_device_current_pending_sector_count Count of pending sectors"
+    echo "# TYPE smartmon_device_current_pending_sector_count gauge"
+
+    echo "# HELP smartmon_device_offline_uncorrectable_count Count of offline uncorrectable sectors"
+    echo "# TYPE smartmon_device_offline_uncorrectable_count gauge"
+
+    echo "# HELP smartmon_device_power_on_hours Total power on hours"
+    echo "# TYPE smartmon_device_power_on_hours gauge"
+
+    for device in $DEVICES; do
+        # Skip non-disk devices
+        [[ "$device" =~ ^/dev/sd ]] || continue
+
+        disk_name=$(basename "$device")
+
+        # Get SMART health status
+        if $SMARTCTL -H "$device" 2>/dev/null | grep -q "PASSED\|OK"; then
+            health=1
+        else
+            health=0
+        fi
+        echo "smartmon_device_smart_healthy{device=\"$disk_name\"} $health"
+
+        # Get SMART attributes
+        smart_output=$($SMARTCTL -A "$device" 2>/dev/null || true)
+
+        # Temperature (ID 194 or 190)
+        temp=$(echo "$smart_output" | awk '/^194|^190/ {print $10}' | head -1)
+        if [[ -n "$temp" && "$temp" =~ ^[0-9]+$ ]]; then
+            echo "smartmon_device_temperature_celsius{device=\"$disk_name\"} $temp"
+        fi
+
+        # Reallocated Sector Count (ID 5)
+        reallocated=$(echo "$smart_output" | awk '/^  5/ {print $10}')
+        if [[ -n "$reallocated" && "$reallocated" =~ ^[0-9]+$ ]]; then
+            echo "smartmon_device_reallocated_sector_count{device=\"$disk_name\"} $reallocated"
+        fi
+
+        # Current Pending Sector Count (ID 197)
+        pending=$(echo "$smart_output" | awk '/^197/ {print $10}')
+        if [[ -n "$pending" && "$pending" =~ ^[0-9]+$ ]]; then
+            echo "smartmon_device_current_pending_sector_count{device=\"$disk_name\"} $pending"
+        fi
+
+        # Offline Uncorrectable (ID 198)
+        uncorrectable=$(echo "$smart_output" | awk '/^198/ {print $10}')
+        if [[ -n "$uncorrectable" && "$uncorrectable" =~ ^[0-9]+$ ]]; then
+            echo "smartmon_device_offline_uncorrectable_count{device=\"$disk_name\"} $uncorrectable"
+        fi
+
+        # Power On Hours (ID 9)
+        power_hours=$(echo "$smart_output" | awk '/^  9/ {print $10}')
+        if [[ -n "$power_hours" && "$power_hours" =~ ^[0-9]+$ ]]; then
+            echo "smartmon_device_power_on_hours{device=\"$disk_name\"} $power_hours"
+        fi
+    done
+} > "$TEMP_FILE"
+
+# Atomic move to output file
+mv "$TEMP_FILE" "$OUTPUT_FILE"
+chmod 644 "$OUTPUT_FILE"
+### MINIO-RESOLV/HOSTS
+search story-beta.ts.net
+nameserver 100.100.100.100
+options edns0
+127.0.0.1	localhost.localdomain localhost
+127.0.1.1	nas.thebutlers.me nas
+::1	localhost ip6-localhost ip6-loopback nas.thebutlers.me nas
+fe00::0	ip6-localnet
+ff00::0	ip6-mcastprefix
+ff02::1	ip6-allnodes
+ff02::2	ip6-allrouters
+ff02::3	ip6-allhosts
+10.88.0.1	host.containers.internal host.docker.internal
+10.88.0.41	minio ec09cf5b3766-infra
+127.0.0.1	minio-app
+# added 2026-12-25: MagicDNS is unreachable from podman bridge; pin the tailnet name
+100.102.229.31	nas.story-beta.ts.net
+### EMAIL (correct model)
+{
+ "enable": true,
+ "server": "smtp.sendgrid.net",
+ "port": 25,
+ "tls": "auto",
+ "sender": "nas@thebutlers.me",
+ "authentication": {
+  "enable": true,
+  "username": "apikey",
+  "password": "<redacted>"
+ },
+ "primaryemail": "chris@thebutlers.me",
+ "secondaryemail": ""
+}
+### SYNCTHING GUI/API (secret bits elided)
+gui address: 0.0.0.0:8384 | tls: false | user set: True | apikey set: True
+### TAILSCALE IP
+100.102.229.31

@@ -1,0 +1,26 @@
+---
+- name: Converge the NAS to the declared state
+  hosts: nas
+  become: true
+  roles:
+    - role: common
+      tags: [common]
+    - role: storage
+      tags: [storage]
+    - role: omv
+      tags: [omv]
+    - role: tailscale
+      tags: [tailscale]
+    - role: tls
+      tags: [tls]
+    - role: minio
+      tags: [minio]
+    - role: node_exporter
+      tags: [node_exporter]
+    - role: syncthing
+      tags: [syncthing]
+  post_tasks:
+    - name: Fail loudly if any service ended unhealthy
+      ansible.builtin.command: /usr/local/sbin/tls-cert-verify
+      changed_when: false
+      tags: [verify]
