@@ -20,26 +20,18 @@ syncthing_uid: 1004
 syncthing_gui_port: 8384
 syncthing_api_wait_timeout: 120
 
-# TODO-CAPTURE: docs/capture/nas-state-20261231.txt truncates device IDs for
-# privacy, so the full IDs exist only on the live host. Paste them over the
-# REPLACE-WITH-FULL-ID stubs before the first converge — tasks/main.yml
-# refuses to converge devices/folders while a stub remains (Syncthing would
-# reject it with a cryptic HTTP 400). Device IDs are public identifiers,
-# not secrets.
-syncthing_my_device_id: HLHGDQO-REPLACE-WITH-FULL-ID  # nas (this host)
+# Device IDs filled from the live host (public identifiers, not secrets).
+syncthing_my_device_id: HLHGDQO-ICSD4YT-O2YXMLT-P5QLZED-5UUYVGN-RGK6GQQ-UTEQKCK-ELIDVQH  # nas (this host)
 
 syncthing_devices:
   - name: chbutler-mac
-    id: VWAVJ4Q-REPLACE-WITH-FULL-ID
+    id: VWAVJ4Q-DBVDSQX-MQRCLKK-HSQSJYY-WLOQWH4-AMFPDNN-GYHW4TU-SYI4BAT
   - name: donnager
-    id: X3VD423-REPLACE-WITH-FULL-ID
+    id: X3VD423-WBQOAMC-3C62WO7-VGFHHBM-VIAJQRR-7O2NQX6-7GAEW2L-4THGKQT
   - name: Santiago
-    id: BL333PB-REPLACE-WITH-FULL-ID
-  - name: TODO-CAPTURE  # 4th peer: name unrecoverable from the sanitized capture
-    id: TODO-CAPTURE-REPLACE-WITH-FULL-ID
+    id: BL333PB-PT6JR5G-XBOFRLS-HFX6T3U-LSITYBH-MCZEQKE-CQUTFIG-6YNGMA2
 
-# TODO-CAPTURE: the exact folder→device memberships exist only on the live
-# host (the sanitized capture does not include them). Each folder's
+# Folder→device memberships filled from the live host. Each folder's
 # `devices` lists NAMES from syncthing_devices; the role maps them to IDs
 # and always appends this host's own ID, so the converged membership stays
 # idempotent. An empty list means "not captured yet": the existing
@@ -55,7 +47,7 @@ syncthing_folders:
   - id: cohrf-mzys2
     label: security
     path: "{{ nas_data_mount }}/syncthing/security"
-    devices: []
+    devices: ["chbutler-mac"]
   - id: default
     label: Default Folder
     path: "/home/{{ syncthing_user }}/Sync"
@@ -63,39 +55,39 @@ syncthing_folders:
   - id: digital-assets
     label: ""
     path: "{{ nas_data_mount }}/syncthing/digital-assets"
-    devices: []
+    devices: ["chbutler-mac"]
   - id: hpits-wmfnr
     label: darktable
     path: "{{ nas_data_mount }}/syncthing/darktable"
-    devices: []
+    devices: ["chbutler-mac", "donnager"]
   - id: npbhs-xjtxo
     label: tax
     path: "{{ nas_data_mount }}/syncthing/tax"
-    devices: []
+    devices: ["chbutler-mac", "donnager"]
   - id: personal
     label: ""
     path: "{{ nas_data_mount }}/syncthing/personal"
-    devices: []
+    devices: ["chbutler-mac"]
   - id: steph
     label: ""
     path: "{{ nas_data_mount }}/syncthing/steph"
-    devices: []
+    devices: ["Santiago"]
   - id: umpuw-m9rb4
     label: chris-steph
     path: "{{ nas_data_mount }}/syncthing/chris-steph"
-    devices: []
+    devices: ["Santiago", "chbutler-mac", "donnager"]
   - id: visas
     label: ""
     path: "{{ nas_data_mount }}/syncthing/visas"
-    devices: []
+    devices: ["chbutler-mac"]
   - id: wuart-mxeyw
     label: maraquita
     path: "{{ nas_data_mount }}/syncthing/maraquita"
-    devices: []
+    devices: ["chbutler-mac"]
   - id: z6sz5-fbrkp
     label: Photos
     path: "{{ nas_data_mount }}/syncthing/Photos"
-    devices: []
+    devices: ["chbutler-mac"]
 
 # Global options (merge-only converge: nothing else under
 # /rest/config/options is touched). Capture-verified: global discovery,

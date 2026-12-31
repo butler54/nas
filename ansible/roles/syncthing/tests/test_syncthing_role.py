@@ -255,17 +255,16 @@ def test_capture_folder_table():
 def test_capture_device_table():
     defaults = load_defaults()
     # 4 peers per the sanitized capture: 3 named (truncated ID prefixes
-    # preserved) plus one fully-TODO entry; the local device ID is stubbed
-    # the same way. All must carry the REPLACE-WITH-FULL-ID marker that
-    # tasks/main.yml asserts against before converging devices/folders.
+    # IDs are filled from the live host: 3 peers (chbutler-mac, donnager,
+    # Santiago) — the live config has exactly 4 devices including this host.
     devices = defaults["syncthing_devices"]
-    assert [d["name"] for d in devices[:3]] == [
+    assert [d["name"] for d in devices] == [
         "chbutler-mac", "donnager", "Santiago"]
-    assert len(devices) == 4
+    assert len(devices) == 3
     for device in devices:
-        assert "REPLACE-WITH-FULL-ID" in device["id"]
+        assert "REPLACE-WITH-FULL-ID" not in device["id"]
     assert defaults["syncthing_my_device_id"].startswith("HLHGDQO-")
-    assert "REPLACE-WITH-FULL-ID" in defaults["syncthing_my_device_id"]
+    assert "REPLACE-WITH-FULL-ID" not in defaults["syncthing_my_device_id"]
 
 
 def main():
