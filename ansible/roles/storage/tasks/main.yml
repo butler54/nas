@@ -1,0 +1,55 @@
+---
+# Storage is ASSERTED, never created: this playbook converges an existing NAS
+# (docs/design.md — live converge only). Every assert below fails loudly on a
+# bare box rather than building anything.
+
+- name: Read /proc/mdstat
+  ansible.builtin.command:
+    cmd: cat /proc/mdstat
+  changed_when: false
+  check_mode: false
+  register: storage_mdstat
+
+- name: Assert the mdadm array is active with all devices present
+  vars:
+    storage_md_active: "{{ nas_mdadm_array.name }} : active raid{{ nas_mdadm_array.level }} "
+    storage_md_devices: "[{{ nas_mdadm_array.devices_present_required }}/{{ nas_mdadm_array.devices_present_required }}]"
+  ansible.builtin.assert:
+    that:
+      - storage_md_active in storage_mdstat.stdout
+      - storage_md_devices in storage_mdstat.stdout
+    fail_msg: >-
+      Expected {{ nas_mdadm_array.name }} to be an active RAID{{ nas_mdadm_array.level }}
+      with {{ storage_md_devices }} devices in /proc/mdstat, got:
+      {{ storage_mdstat.stdout }}.
+      This playbook converges an existing NAS; storage is asserted, never created.
+
+- name: Assert the data filesystem UUID is mounted at {{ nas_data_mount }}
+  vars:
+    storage_data_mount: "{{ ansible_mounts | selectattr('mount', 'equalto', nas_data_mount) | list | first | default({}) }}"
+  ansible.builtin.assert:
+    that:
+      - storage_data_mount.uuid | default('') == nas_filesystem_uuid
+    fail_msg: >-
+      Filesystem UUID {{ nas_filesystem_uuid }} is not mounted at {{ nas_data_mount }}
+      (found: {{ storage_data_mount | to_json }}).
+      This playbook converges an existing NAS; storage is asserted, never created.
+
+- name: Ensure mdadm.conf contains the canonical ARRAY line for {{ nas_mdadm_array.name }}
+  ansible.builtin.lineinfile:
+    path: /etc/mdadm/mdadm.conf
+    regexp: "^ARRAY .*UUID={{ nas_mdadm_array.uuid }}"
+    line: "{{ storage_mdadm_array_line }}"
+    state: present
+  notify: Refresh initramfs after mdadm.conf changes
+
+- name: Assert the data filesystem is xfs
+  vars:
+    storage_data_mount: "{{ ansible_mounts | selectattr('mount', 'equalto', nas_data_mount) | list | first | default({}) }}"
+  ansible.builtin.assert:
+    that:
+      - storage_data_mount.fstype | default('') == 'xfs'
+    fail_msg: >-
+      The filesystem at {{ nas_data_mount }} is not xfs (found:
+      {{ storage_data_mount.fstype | default('<not mounted>') }}).
+      This playbook converges an existing NAS; storage is asserted, never created.

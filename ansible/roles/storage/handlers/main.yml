@@ -1,0 +1,5 @@
+---
+- name: Refresh initramfs after mdadm.conf changes
+  ansible.builtin.command:
+    cmd: update-initramfs -u
+  changed_when: true

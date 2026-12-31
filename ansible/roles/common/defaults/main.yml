@@ -1,0 +1,23 @@
+---
+# Role `common` — host-level configuration BELOW the OMV layer.
+#
+# Desired-state values come from inventory/group_vars/nas/main.yml (single
+# source of truth for this playbook):
+#   nas_hostname, nas_domainname  -> ansible.builtin.hostname (nas.thebutlers.me)
+#   nas_timezone                  -> community.general.timezone
+#   nas_third_party_repos         -> ansible.builtin.deb822_repository loop
+#   nas_extra_packages            -> apt package list (state: present)
+#
+# sshd is deliberately NOT managed by this role: OMV owns it via
+# conf.service.ssh (current live config permits root login and is captured
+# as-is in docs/capture/nas-state-20261231.txt). Do not fight OMV here.
+
+# OMV user management (conf.system.usermngmnt.user) owns users chris and bron.
+# Set to true only to seed the accounts on a rebuilt host; passwords and group
+# memberships remain OMV's business.
+common_manage_users: false
+
+# Accounts ensured present when common_manage_users is true.
+common_users:
+  - chris
+  - bron
