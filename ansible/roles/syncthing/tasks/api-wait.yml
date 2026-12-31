@@ -1,0 +1,60 @@
+---
+# Waits for the Syncthing REST API to answer and records which protocol it
+# currently speaks into the syncthing_api_tls fact. Included twice by
+# tasks/main.yml: before the GUI converge (to know how to reach it) and
+# after (the GUI converge itself flips tls on, and the fact must follow).
+# The probes hit /rest/noauth/health — no API key, no state change, and
+# they run for real in check mode so --check --diff stays accurate.
+#
+# The GUI binds ONLY {{ nas_tailscale_ip }}:{{ syncthing_gui_port }}, so
+# every probe (and wait_for) targets that address. until/retries absorb a
+# just-restarted syncthing: the old process can still hold the port while
+# the new one is not serving the API yet.
+
+- name: Wait for the GUI port to accept connections
+  ansible.builtin.wait_for:
+    host: "{{ nas_tailscale_ip }}"
+    port: "{{ syncthing_gui_port }}"
+    timeout: "{{ syncthing_api_wait_timeout }}"
+
+- name: Probe whether the REST API answers over HTTPS
+  # validate_certs false: the LE certificate is issued for {{ tls_hostname }}
+  # but the API is contacted via {{ nas_tailscale_ip }}; the config.xml API
+  # key authenticates the caller instead.
+  ansible.builtin.uri:
+    url: "https://{{ nas_tailscale_ip }}:{{ syncthing_gui_port }}/rest/noauth/health"
+    validate_certs: false
+    status_code: 200
+    timeout: 5
+  register: syncthing_https_probe
+  failed_when: false
+  changed_when: false
+  until: (syncthing_https_probe.status | default(0)) == 200
+  retries: 12
+  delay: 5
+
+- name: Probe whether the REST API answers over HTTP
+  ansible.builtin.uri:
+    url: "http://{{ nas_tailscale_ip }}:{{ syncthing_gui_port }}/rest/noauth/health"
+    status_code: 200
+    timeout: 5
+  register: syncthing_http_probe
+  failed_when: false
+  changed_when: false
+  until: (syncthing_http_probe.status | default(0)) == 200
+  retries: 12
+  delay: 5
+  when: (syncthing_https_probe.status | default(0)) != 200
+
+- name: Record the protocol the REST API speaks
+  ansible.builtin.set_fact:
+    syncthing_api_tls: "{{ (syncthing_https_probe.status | default(0)) == 200 }}"
+
+- name: Fail loudly unless the REST API answered on either protocol
+  ansible.builtin.assert:
+    that:
+      - syncthing_api_tls | bool or (syncthing_http_probe.status | default(0)) == 200
+    fail_msg: >-
+      The Syncthing REST API is not answering on
+      {{ nas_tailscale_ip }}:{{ syncthing_gui_port }} over HTTP or HTTPS —
+      check systemctl status syncthing@{{ syncthing_user }}.

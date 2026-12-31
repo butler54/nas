@@ -1,0 +1,12 @@
+# Managed by Ansible (ansible/roles/syncthing). Triggered by
+# syncthing-gui-cert.path when the Tailscale certificate is renewed.
+[Unit]
+Description=Install the current Tailscale certificate into Syncthing
+
+[Service]
+Type=oneshot
+# Type=oneshot runs these sequentially: Syncthing restarts only after both
+# files are fully copied, so it never starts on a torn certificate pair.
+ExecStart=/usr/bin/install -o {{ syncthing_user }} -m 0600 /etc/tailscale-certs/{{ tls_hostname }}.crt {{ syncthing_state_dir }}/https-cert.pem
+ExecStart=/usr/bin/install -o {{ syncthing_user }} -m 0600 /etc/tailscale-certs/{{ tls_hostname }}.key {{ syncthing_state_dir }}/https-key.pem
+ExecStart=/bin/systemctl try-restart syncthing@{{ syncthing_user }}.service

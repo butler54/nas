@@ -1,0 +1,12 @@
+# Managed by Ansible (ansible/roles/syncthing). Watches the tls module's
+# staged certificate so renewals propagate into Syncthing's state dir.
+[Unit]
+Description=Watch the Tailscale certificate for the Syncthing GUI
+
+[Path]
+# tls/renew.sh installs the .crt first and the .key last (atomic renames);
+# watching the key guarantees both files are fresh when the service runs.
+PathChanged=/etc/tailscale-certs/{{ tls_hostname }}.key
+
+[Install]
+WantedBy=multi-user.target

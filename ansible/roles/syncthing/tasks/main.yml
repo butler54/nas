@@ -1,0 +1,320 @@
+---
+# Role `syncthing` — REST-API converge of the Debian-packaged
+# syncthing@syncthing service, from the live capture
+# (docs/capture/nas-state-20261231.txt) plus the deliberate GUI hardening:
+# bind ONLY the tailscale IP (was 0.0.0.0:8384; syncthing's GUI binds
+# exactly one address, so the tailscale IP covers tailnet + local access
+# and drops LAN exposure), TLS via the Tailscale-issued Let's Encrypt
+# certificate, vault-held admin credentials.
+#
+# Flow (docs/design.md order): pre-seed the device identity from the vault
+# so the device ID survives rebuilds (NEVER overwrite an existing
+# cert.pem/key.pem — identity is precious), pre-install the GUI TLS pair so
+# the first restart with tls=true already serves the LE certificate,
+# enable/start the service (first start generates config.xml with a fresh
+# API key), then converge GUI → devices → folders → options through the
+# benleppke.syncthing REST modules.
+#
+# Protocol dance: the live host still answers plain HTTP (capture: gui tls
+# false) while the desired state is HTTPS. tasks/api-wait.yml probes which
+# protocol the running service speaks into the syncthing_api_tls fact, and
+# the modules connect with it. The GUI converge is what flips tls on; its
+# restart handler re-binds the GUI and the second probe re-detects the
+# protocol — the first converge migrates http→https, every later run
+# speaks https end to end. validate_certs is false throughout: the LE
+# certificate is issued for {{ tls_hostname }} while the API is contacted
+# via {{ nas_tailscale_ip }}, so hostname validation cannot succeed; the
+# API key (read on the host from config.xml via config_path — it never
+# transits the controller) authenticates the caller instead.
+#
+# Folders, devices and memberships are converged with state: present only —
+# nothing is ever pruned, and a folder whose devices list is still
+# TODO-CAPTURE-empty keeps its existing membership untouched.
+
+- name: Gather installed package facts
+  ansible.builtin.package_facts:
+    manager: auto
+
+- name: Assert the syncthing package is installed by the common role
+  ansible.builtin.assert:
+    that: "'syncthing' in ansible_facts.packages"
+    fail_msg: >-
+      syncthing is not installed; it is owned by the common role via
+      nas_extra_packages in inventory/group_vars/nas/main.yml.
+
+- name: Look up the syncthing account the service runs as
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ syncthing_user }}"
+  register: syncthing_getent
+
+- name: Assert the syncthing account matches the pinned uid
+  # Like the minio role: uid drift would silently write folder data as a
+  # wrong account — fail loudly instead of converging.
+  ansible.builtin.assert:
+    that:
+      - syncthing_getent.getent_passwd[syncthing_user][2] | int == syncthing_uid | int
+    fail_msg: >-
+      The {{ syncthing_user }} account is missing or its uid drifted:
+      expected {{ syncthing_uid }} (live capture), got
+      "{{ syncthing_getent.getent_passwd[syncthing_user] | default(none) }}".
+
+- name: Ensure the state dir exists (holds config.xml, identity, GUI certs)
+  ansible.builtin.file:
+    path: "{{ syncthing_state_dir }}"
+    state: directory
+    owner: "{{ syncthing_user }}"
+    mode: "0700"
+
+- name: Check for an existing device identity certificate
+  ansible.builtin.stat:
+    path: "{{ syncthing_state_dir }}/cert.pem"
+  register: syncthing_cert_stat
+
+- name: Check for an existing device identity key
+  ansible.builtin.stat:
+    path: "{{ syncthing_state_dir }}/key.pem"
+  register: syncthing_key_stat
+
+- name: Refuse a half-present device identity pair
+  # cert.pem and key.pem must appear and disappear together. If exactly
+  # one exists, installing the other from the vault would pair it with a
+  # stranger and produce a mismatched identity syncthing never self-heals
+  # from — fail loudly for manual reconciliation instead.
+  ansible.builtin.assert:
+    that:
+      - syncthing_cert_stat.stat.exists == syncthing_key_stat.stat.exists
+    fail_msg: >-
+      Exactly one of the device identity files exists:
+      {{ syncthing_state_dir }}/cert.pem =
+      {{ syncthing_cert_stat.stat.exists }},
+      {{ syncthing_state_dir }}/key.pem =
+      {{ syncthing_key_stat.stat.exists }}. A mismatched pair changes the
+      device ID and breaks replication — reconcile by hand (restore the
+      matching half from the vault or remove both) before re-running.
+
+- name: Install the device identity certificate from the vault (only when missing)
+  # Install-once guard: the stat checks above make this never overwrite an
+  # existing identity — the device ID must survive every converge. The
+  # parity assert guarantees both halves are missing together, so the
+  # pair is only ever installed (or kept) as a unit.
+  ansible.builtin.copy:
+    content: "{{ syncthing_cert_b64 | b64decode }}"
+    dest: "{{ syncthing_state_dir }}/cert.pem"
+    owner: "{{ syncthing_user }}"
+    mode: "0600"
+  when: not syncthing_cert_stat.stat.exists
+  no_log: true
+
+- name: Install the device identity key from the vault (only when missing)
+  ansible.builtin.copy:
+    content: "{{ syncthing_key_b64 | b64decode }}"
+    dest: "{{ syncthing_state_dir }}/key.pem"
+    owner: "{{ syncthing_user }}"
+    mode: "0600"
+  when: not syncthing_key_stat.stat.exists
+  no_log: true
+
+- name: Check the Tailscale certificate pair the GUI will serve
+  ansible.builtin.stat:
+    path: "/etc/tailscale-certs/{{ tls_hostname }}.{{ item }}"
+  loop: [crt, key]
+  register: syncthing_tls_source
+
+- name: Assert the Tailscale certificate pair is installed
+  # Asserted before the no_log copy below so a missing pair stays debuggable.
+  ansible.builtin.assert:
+    that:
+      - syncthing_tls_source.results[0].stat.exists
+      - syncthing_tls_source.results[1].stat.exists
+    fail_msg: >-
+      /etc/tailscale-certs/{{ tls_hostname }}.crt/.key are missing — the tls
+      role must converge first (site.yml orders it before syncthing).
+
+- name: Install the GUI TLS certificate into the state dir
+  # remote_src keeps the pair on the host. No restart notify is needed here:
+  # syncthing loads https-*.pem at start; during a run the GUI converge's
+  # restart handler below reloads it, and between runs it is the
+  # syncthing-gui-cert.path unit that refreshes a RUNNING syncthing (it
+  # re-copies the renewed pair and try-restarts the service).
+  ansible.builtin.copy:
+    src: "/etc/tailscale-certs/{{ tls_hostname }}.crt"
+    dest: "{{ syncthing_state_dir }}/https-cert.pem"
+    remote_src: true
+    owner: "{{ syncthing_user }}"
+    mode: "0600"
+
+- name: Install the GUI TLS key into the state dir
+  ansible.builtin.copy:
+    src: "/etc/tailscale-certs/{{ tls_hostname }}.key"
+    dest: "{{ syncthing_state_dir }}/https-key.pem"
+    remote_src: true
+    owner: "{{ syncthing_user }}"
+    mode: "0600"
+  no_log: true  # --diff would otherwise print the PEM key
+
+- name: Install the GUI certificate renewal propagation units
+  # The path unit watches the tls module's staged certificate; when
+  # tls-cert-renew.sh replaces the pair, the oneshot service re-copies both
+  # files into the state dir and restarts syncthing, so the GUI serves the
+  # renewed certificate without waiting for the next converge.
+  ansible.builtin.template:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item | replace('.j2', '') }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - syncthing-gui-cert.path.j2
+    - syncthing-gui-cert.service.j2
+  notify:
+    - Reload systemd daemon
+    - Restart the syncthing GUI certificate propagation path unit
+
+- name: Flush handlers so systemd knows the propagation units
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the GUI certificate propagation path unit
+  ansible.builtin.systemd:
+    name: syncthing-gui-cert.path
+    enabled: true
+    state: started
+
+- name: Enable and start the syncthing service
+  ansible.builtin.systemd:
+    name: "syncthing@{{ syncthing_user }}"
+    enabled: true
+    state: started
+
+- name: Refuse to converge against unfilled TODO-CAPTURE device IDs
+  # Top of the REST-converge section, BEFORE any module call: a stub would
+  # make syncthing reject the config with a cryptic HTTP 400 — fail with an
+  # actionable message instead, and fail it before the GUI converge can
+  # flip TLS and complicate the recovery.
+  ansible.builtin.assert:
+    that:
+      - "'REPLACE-WITH-FULL-ID' not in syncthing_my_device_id"
+      - "'REPLACE-WITH-FULL-ID' not in (syncthing_devices | map(attribute='id') | join(' '))"
+    fail_msg: >-
+      Device IDs still contain REPLACE-WITH-FULL-ID placeholders — paste the
+      full IDs from the live host over the TODO-CAPTURE markers in
+      ansible/roles/syncthing/defaults/main.yml before converging devices
+      and folders.
+
+- name: Wait for the REST API and detect the protocol it speaks
+  ansible.builtin.include_tasks: api-wait.yml
+
+- name: Converge the GUI (bind address, TLS, admin credentials)
+  # password is the bcrypt hash from the vault (module param is no_log; the
+  # module only rewrites it when the hash differs — an equal hash means no
+  # change, keeping the converge idempotent). address is the CONFIG value
+  # written to syncthing; host/port/tls below are how this task reaches the
+  # API, which binds the same single tailscale address.
+  benleppke.syncthing.syncthing_gui:
+    address: "{{ syncthing_gui_address }}"
+    use_tls: "{{ syncthing_gui_tls }}"
+    user: "{{ syncthing_gui_user }}"
+    password: "{{ syncthing_gui_password_hash }}"
+    host: "{{ nas_tailscale_ip }}"
+    port: "{{ syncthing_gui_port }}"
+    tls: "{{ syncthing_api_tls | bool }}"
+    validate_certs: false
+    config_path: "{{ syncthing_state_dir }}/config.xml"
+  notify: Restart syncthing
+
+- name: Flush handlers so GUI address/TLS changes apply before the re-probe
+  ansible.builtin.meta: flush_handlers
+
+- name: Re-probe the REST API (the protocol may have just flipped to HTTPS)
+  ansible.builtin.include_tasks: api-wait.yml
+
+- name: Build the device name to device ID map
+  # Folder memberships reference devices by name; the IDs live in one place
+  # only (syncthing_devices) for the TODO-CAPTURE paste.
+  ansible.builtin.set_fact:
+    syncthing_device_id_by_name: "{{ syncthing_devices | items2dict(key_name='name', value_name='id') }}"
+
+- name: Refuse malformed folder membership entries
+  # A string where a list belongs (even "") would slip past the length
+  # check in the folder converge below and corrupt the membership mapping.
+  # devices must be a LIST of names from syncthing_devices; [] keeps the
+  # TODO-CAPTURE "membership untouched" behaviour.
+  ansible.builtin.assert:
+    that:
+      - (item.devices | default([])) is not string
+      - (item.devices | default([])) is sequence
+    fail_msg: >-
+      Folder {{ item.id }}: devices must be a list of device NAMES from
+      syncthing_devices (use [] while the membership is still
+      TODO-CAPTURE), got "{{ item.devices | default(none) }}".
+  loop: "{{ syncthing_folders }}"
+
+- name: Ensure the peer devices exist
+  benleppke.syncthing.syncthing_device:
+    device_id: "{{ item.id }}"
+    name: "{{ item.name }}"
+    host: "{{ nas_tailscale_ip }}"
+    port: "{{ syncthing_gui_port }}"
+    tls: "{{ syncthing_api_tls | bool }}"
+    validate_certs: false
+    config_path: "{{ syncthing_state_dir }}/config.xml"
+  loop: "{{ syncthing_devices }}"
+
+- name: Ensure the shared folders exist
+  # devices is omitted entirely while a folder's membership is still
+  # TODO-CAPTURE-empty: the module then preserves the existing membership.
+  # Once filled, the local device ID is prepended so desired == current and
+  # the converge stays idempotent. type and paused are likewise omitted
+  # unless declared per folder — forcing them would flip live
+  # receiveonly/paused folders; the module then leaves both untouched.
+  benleppke.syncthing.syncthing_folder:
+    folder_id: "{{ item.id }}"
+    label: "{{ item.label | default(omit) }}"
+    path: "{{ item.path }}"
+    type: "{{ item.type | default(omit) }}"
+    paused: "{{ item.paused | default(omit) }}"
+    devices: >-
+      {{ omit if (item.devices | default([]) | length == 0) else
+      [{'deviceID': syncthing_my_device_id}]
+      + (item.devices | map('extract', syncthing_device_id_by_name)
+      | map('community.general.dict_kv', 'deviceID') | list) }}
+    host: "{{ nas_tailscale_ip }}"
+    port: "{{ syncthing_gui_port }}"
+    tls: "{{ syncthing_api_tls | bool }}"
+    validate_certs: false
+    config_path: "{{ syncthing_state_dir }}/config.xml"
+  loop: "{{ syncthing_folders }}"
+
+- name: Converge global discovery and network options
+  benleppke.syncthing.syncthing_options:
+    global_announce_enabled: "{{ syncthing_global_announce_enabled }}"
+    relays_enabled: "{{ syncthing_relays_enabled }}"
+    nat_enabled: "{{ syncthing_nat_enabled }}"
+    listen_addresses: "{{ syncthing_listen_addresses }}"
+    host: "{{ nas_tailscale_ip }}"
+    port: "{{ syncthing_gui_port }}"
+    tls: "{{ syncthing_api_tls | bool }}"
+    validate_certs: false
+    config_path: "{{ syncthing_state_dir }}/config.xml"
+
+- name: Compare the GUI certificate with the Tailscale certificate
+  # Post-converge drift check. stat is read-only so the task never reports
+  # changed; only the assert below can fail the play.
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    checksum_algorithm: sha256
+  loop:
+    - "{{ syncthing_state_dir }}/https-cert.pem"
+    - "/etc/tailscale-certs/{{ tls_hostname }}.crt"
+  register: syncthing_gui_cert_drift
+
+- name: Assert the GUI serves the current Tailscale certificate
+  ansible.builtin.assert:
+    that:
+      - syncthing_gui_cert_drift.results[0].stat.checksum == syncthing_gui_cert_drift.results[1].stat.checksum
+    fail_msg: >-
+      {{ syncthing_state_dir }}/https-cert.pem does not match
+      /etc/tailscale-certs/{{ tls_hostname }}.crt — the syncthing-gui-cert.path
+      unit is the propagation mechanism that refreshes a running syncthing
+      (re-copy the pair + try-restart); check
+      systemctl status syncthing-gui-cert.path and reconcile the pair.

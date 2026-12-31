@@ -1,0 +1,19 @@
+---
+- name: Reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Restart the syncthing GUI certificate propagation path unit
+  ansible.builtin.systemd:
+    name: syncthing-gui-cert.path
+    state: restarted
+
+- name: Restart syncthing
+  # Fired by the GUI converge: address and TLS changes are written to
+  # config.xml immediately but only bind after a restart. The follow-up
+  # api-wait.yml probe then re-detects the (possibly flipped) protocol.
+  # Peer connections drop while the service is down and reconnect on their
+  # own once it is back — that flap is expected, not an outage.
+  ansible.builtin.systemd:
+    name: "syncthing@{{ syncthing_user }}"
+    state: restarted
