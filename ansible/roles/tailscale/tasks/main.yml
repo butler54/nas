@@ -38,7 +38,7 @@
       A fresh tailnet registration is required (tailscale_force_reregister or
       unregistered node) but no usable OAuth client secret is available.
       Put the tskey-client-... secret in vault variable
-      'tailscale_oauth_secret' (inventory/group_vars/nas/vault.yml) and re-run.
+      'tailscale_oauth_secret' (inventory/host_vars/nas/vault.yml) and re-run.
   when:
     - not tailscale_registered | bool
     - tailscale_oauth_secret is not defined or not tailscale_oauth_secret.startswith('tskey-')

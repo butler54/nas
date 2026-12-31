@@ -10,7 +10,7 @@ Key decisions:
 - **Live converge only**: playbooks ASSERT Debian 13 / OMV 8.x / the mdadm
   array exist (fail loudly on a bare box). Bare-metal rebuild is a documented
   runbook, not automation.
-- **Secrets**: ansible-vault encrypted `inventory/group_vars/nas/vault.yml`,
+- **Secrets**: ansible-vault encrypted `inventory/host_vars/nas/vault.yml`,
   password in the local macOS keychain (`ansible-vault-nas`; script at
   `~/.config/nas-ansible/vault-pass.sh`). Nothing plaintext is ever committed.
 - **Roles**: common (apt/repos/packages/users/ssh) → storage (assert RAID+XFS)

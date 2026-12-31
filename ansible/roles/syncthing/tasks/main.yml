@@ -40,7 +40,7 @@
     that: "'syncthing' in ansible_facts.packages"
     fail_msg: >-
       syncthing is not installed; it is owned by the common role via
-      nas_extra_packages in inventory/group_vars/nas/main.yml.
+      nas_extra_packages in inventory/host_vars/nas/main.yml.
 
 - name: Look up the syncthing account the service runs as
   ansible.builtin.getent:

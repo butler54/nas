@@ -2,7 +2,7 @@
 """Self-check for the syncthing role's systemd unit templates and data model.
 
 Renders both templates with the pinned values (mirroring
-inventory/group_vars/nas/main.yml and the role defaults) and pins:
+inventory/host_vars/nas/main.yml and the role defaults) and pins:
 
 - the renewal-propagation contract: the path unit watches the .key (the
   last file tls/renew.sh renames into place), and the oneshot service
@@ -36,7 +36,7 @@ ROLE = Path(__file__).resolve().parents[1]
 ANSIBLE_DIR = ROLE.parents[1]
 GROUP_VARS = ANSIBLE_DIR / "inventory" / "group_vars" / "nas" / "main.yml"
 
-# Pinned values — mirror inventory/group_vars/nas/main.yml and the live
+# Pinned values — mirror inventory/host_vars/nas/main.yml and the live
 # capture. If group_vars changes, this test must be updated too, which is
 # the point: the rendered contract is pinned, not inferred.
 VARS = {

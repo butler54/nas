@@ -2,7 +2,7 @@
 # Role `syncthing` defaults. The service itself (syncthing@syncthing,
 # Debian unit shipped by the package the common role installs via
 # nas_extra_packages) plus the state dir, GUI address and GUI TLS flag come
-# from inventory/group_vars/nas/main.yml; the identity and GUI credentials
+# from inventory/host_vars/nas/main.yml; the identity and GUI credentials
 # (syncthing_cert_b64, syncthing_key_b64, syncthing_gui_user,
 # syncthing_gui_password_hash) come from vault.yml.
 #

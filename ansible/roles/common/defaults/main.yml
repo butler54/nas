@@ -1,7 +1,7 @@
 ---
 # Role `common` — host-level configuration BELOW the OMV layer.
 #
-# Desired-state values come from inventory/group_vars/nas/main.yml (single
+# Desired-state values come from inventory/host_vars/nas/main.yml (single
 # source of truth for this playbook):
 #   nas_hostname, nas_domainname  -> ansible.builtin.hostname (nas.thebutlers.me)
 #   nas_timezone                  -> community.general.timezone

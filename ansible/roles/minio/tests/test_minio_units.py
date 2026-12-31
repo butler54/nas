@@ -22,7 +22,7 @@ except ImportError:
 
 ROLE = Path(__file__).resolve().parents[1]
 
-# Pinned values — mirror group_vars/nas/main.yml, defaults/main.yml and
+# Pinned values — mirror host_vars/nas/main.yml, defaults/main.yml and
 # vault placeholders. If group_vars changes, this test must be updated too,
 # which is the point: the rendered contract is pinned, not inferred.
 VARS = {

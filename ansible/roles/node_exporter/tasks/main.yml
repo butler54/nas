@@ -1,6 +1,6 @@
 ---
 # The prometheus-node-exporter package itself is installed by the common
-# role (nas_extra_packages in inventory/group_vars/nas/main.yml); this role
+# role (nas_extra_packages in inventory/host_vars/nas/main.yml); this role
 # asserts it, runs the service, and wires the SMART textfile collector.
 
 - name: Gather installed package facts
@@ -12,7 +12,7 @@
     that: "'prometheus-node-exporter' in ansible_facts.packages"
     fail_msg: >-
       prometheus-node-exporter is not installed; it is owned by the common
-      role via nas_extra_packages in inventory/group_vars/nas/main.yml.
+      role via nas_extra_packages in inventory/host_vars/nas/main.yml.
 
 - name: Enable and start the node exporter service
   ansible.builtin.systemd:

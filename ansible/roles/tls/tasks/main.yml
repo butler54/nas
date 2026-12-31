@@ -1,6 +1,6 @@
 ---
 # Installs the proven tls/ module from the repo root (tls_module_dir in
-# inventory/group_vars/nas/main.yml). All renewal logic, change detection
+# inventory/host_vars/nas/main.yml). All renewal logic, change detection
 # and alerting live in the module's own scripts and units — this role only
 # places the files and keeps the automation running. The module's deploy.sh
 # is deliberately NOT run: its one-time steps (issuance pre-flight,

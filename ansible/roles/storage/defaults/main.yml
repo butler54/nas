@@ -3,7 +3,7 @@
 # converge only; bare-metal rebuild is a runbook, not automation).
 #
 # nas_mdadm_array, nas_filesystem_uuid and nas_data_mount come from
-# inventory/group_vars/nas/main.yml — single source of truth.
+# inventory/host_vars/nas/main.yml — single source of truth.
 #
 # The mdadm metadata version and the array member name are baked into the
 # live superblock; they are recorded here, not derived.
