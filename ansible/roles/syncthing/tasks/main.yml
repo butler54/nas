@@ -17,15 +17,24 @@
 #
 # Protocol dance: the live host still answers plain HTTP (capture: gui tls
 # false) while the desired state is HTTPS. tasks/api-wait.yml probes which
-# protocol the running service speaks into the syncthing_api_tls fact, and
-# the modules connect with it. The GUI converge is what flips tls on; its
+# address and protocol the running service speaks into the
+# syncthing_api_host / syncthing_api_tls facts, and the modules connect
+# with them. A candidate is only selected after an authenticated
+# /rest/system/status request with the config.xml API key whose response
+# reports the expected device ID (myID), so a local process cannot
+# impersonate the API by merely accepting the key and returning 200;
+# plaintext HTTP is only accepted on loopback, where the credential
+# never leaves the host. The GUI converge is what flips tls on; its
 # restart handler re-binds the GUI and the second probe re-detects the
-# protocol — the first converge migrates http→https, every later run
+# endpoint — the first converge migrates http→https, every later run
 # speaks https end to end. validate_certs is false throughout: the LE
-# certificate is issued for {{ tls_hostname }} while the API is contacted
-# via {{ nas_tailscale_ip }}, so hostname validation cannot succeed; the
-# API key (read on the host from config.xml via config_path — it never
-# transits the controller) authenticates the caller instead.
+# certificate is issued for {{ tls_hostname }} while the API is
+# contacted via the IP in syncthing_api_host, so hostname validation
+# cannot succeed; the API key authenticates the caller, and the myID
+# check in api-wait.yml authenticates the server before any module call
+# sends it the GUI password hash. The module calls read the key on the
+# host via config_path; api-wait.yml reads it with no_log for the
+# discovery probes.
 #
 # Folders, devices and memberships are converged with state: present only —
 # nothing is ever pruned, and a folder whose devices list is still
@@ -50,10 +59,17 @@
 
 - name: Assert the syncthing account matches the pinned uid
   # Like the minio role: uid drift would silently write folder data as a
-  # wrong account — fail loudly instead of converging.
+  # wrong account — fail loudly instead of converging. getent returns
+  # [password, uid, gid, gecos, home, shell], so [1] is the UID ([2]
+  # would be the primary GID). Single `and` condition on purpose: it
+  # short-circuits, so a MISSING account makes the assert fail with
+  # fail_msg below instead of raising a Jinja traceback on
+  # getent_passwd[syncthing_user][1].
   ansible.builtin.assert:
     that:
-      - syncthing_getent.getent_passwd[syncthing_user][2] | int == syncthing_uid | int
+      - >-
+        syncthing_user in syncthing_getent.getent_passwd and
+        syncthing_getent.getent_passwd[syncthing_user][1] | int == syncthing_uid | int
     fail_msg: >-
       The {{ syncthing_user }} account is missing or its uid drifted:
       expected {{ syncthing_uid }} (live capture), got
@@ -190,16 +206,19 @@
   # Top of the REST-converge section, BEFORE any module call: a stub would
   # make syncthing reject the config with a cryptic HTTP 400 — fail with an
   # actionable message instead, and fail it before the GUI converge can
-  # flip TLS and complicate the recovery.
+  # flip TLS and complicate the recovery. Names are checked too: a peer
+  # literally named TODO-CAPTURE would otherwise converge unchecked.
   ansible.builtin.assert:
     that:
       - "'REPLACE-WITH-FULL-ID' not in syncthing_my_device_id"
       - "'REPLACE-WITH-FULL-ID' not in (syncthing_devices | map(attribute='id') | join(' '))"
+      - "'TODO-CAPTURE' not in (syncthing_devices | map(attribute='name') | join(' '))"
     fail_msg: >-
-      Device IDs still contain REPLACE-WITH-FULL-ID placeholders — paste the
-      full IDs from the live host over the TODO-CAPTURE markers in
-      ansible/roles/syncthing/defaults/main.yml before converging devices
-      and folders.
+      Device IDs still contain REPLACE-WITH-FULL-ID placeholders, or a
+      device name still carries the TODO-CAPTURE placeholder — paste the
+      full IDs and the 4th peer's real name from the live host over the
+      TODO-CAPTURE markers in ansible/roles/syncthing/defaults/main.yml
+      before converging devices and folders.
 
 - name: Wait for the REST API and detect the protocol it speaks
   ansible.builtin.include_tasks: api-wait.yml
@@ -208,14 +227,16 @@
   # password is the bcrypt hash from the vault (module param is no_log; the
   # module only rewrites it when the hash differs — an equal hash means no
   # change, keeping the converge idempotent). address is the CONFIG value
-  # written to syncthing; host/port/tls below are how this task reaches the
-  # API, which binds the same single tailscale address.
+  # written to syncthing; host/port/tls below reach the API through the
+  # syncthing_api_host fact recorded by api-wait.yml (the tailscale IP on
+  # a converged host, loopback on a rebuilt one) — the API does not
+  # necessarily bind the tailscale address until this task rewrites it.
   benleppke.syncthing.syncthing_gui:
     address: "{{ syncthing_gui_address }}"
     use_tls: "{{ syncthing_gui_tls }}"
     user: "{{ syncthing_gui_user }}"
     password: "{{ syncthing_gui_password_hash }}"
-    host: "{{ nas_tailscale_ip }}"
+    host: "{{ syncthing_api_host }}"
     port: "{{ syncthing_gui_port }}"
     tls: "{{ syncthing_api_tls | bool }}"
     validate_certs: false
@@ -253,7 +274,7 @@
   benleppke.syncthing.syncthing_device:
     device_id: "{{ item.id }}"
     name: "{{ item.name }}"
-    host: "{{ nas_tailscale_ip }}"
+    host: "{{ syncthing_api_host }}"
     port: "{{ syncthing_gui_port }}"
     tls: "{{ syncthing_api_tls | bool }}"
     validate_certs: false
@@ -278,7 +299,7 @@
       [{'deviceID': syncthing_my_device_id}]
       + (item.devices | map('extract', syncthing_device_id_by_name)
       | map('community.general.dict_kv', 'deviceID') | list) }}
-    host: "{{ nas_tailscale_ip }}"
+    host: "{{ syncthing_api_host }}"
     port: "{{ syncthing_gui_port }}"
     tls: "{{ syncthing_api_tls | bool }}"
     validate_certs: false
@@ -291,30 +312,36 @@
     relays_enabled: "{{ syncthing_relays_enabled }}"
     nat_enabled: "{{ syncthing_nat_enabled }}"
     listen_addresses: "{{ syncthing_listen_addresses }}"
-    host: "{{ nas_tailscale_ip }}"
+    host: "{{ syncthing_api_host }}"
     port: "{{ syncthing_gui_port }}"
     tls: "{{ syncthing_api_tls | bool }}"
     validate_certs: false
     config_path: "{{ syncthing_state_dir }}/config.xml"
 
-- name: Compare the GUI certificate with the Tailscale certificate
+- name: Compare the GUI TLS pair with the Tailscale pair
   # Post-converge drift check. stat is read-only so the task never reports
-  # changed; only the assert below can fail the play.
+  # changed; only the assert below can fail the play. The KEY half is
+  # compared too: a torn or stale https-key.pem would otherwise pass
+  # silently while syncthing keeps serving the old pair.
   ansible.builtin.stat:
     path: "{{ item }}"
     checksum_algorithm: sha256
   loop:
     - "{{ syncthing_state_dir }}/https-cert.pem"
     - "/etc/tailscale-certs/{{ tls_hostname }}.crt"
+    - "{{ syncthing_state_dir }}/https-key.pem"
+    - "/etc/tailscale-certs/{{ tls_hostname }}.key"
   register: syncthing_gui_cert_drift
 
-- name: Assert the GUI serves the current Tailscale certificate
+- name: Assert the GUI serves the current Tailscale pair
   ansible.builtin.assert:
     that:
       - syncthing_gui_cert_drift.results[0].stat.checksum == syncthing_gui_cert_drift.results[1].stat.checksum
+      - syncthing_gui_cert_drift.results[2].stat.checksum == syncthing_gui_cert_drift.results[3].stat.checksum
     fail_msg: >-
-      {{ syncthing_state_dir }}/https-cert.pem does not match
-      /etc/tailscale-certs/{{ tls_hostname }}.crt — the syncthing-gui-cert.path
-      unit is the propagation mechanism that refreshes a running syncthing
-      (re-copy the pair + try-restart); check
-      systemctl status syncthing-gui-cert.path and reconcile the pair.
+      {{ syncthing_state_dir }}/https-cert.pem or https-key.pem does not
+      match /etc/tailscale-certs/{{ tls_hostname }}.crt/.key — the
+      syncthing-gui-cert.path unit is the propagation mechanism that
+      refreshes a running syncthing (re-copy the pair + try-restart);
+      check systemctl status syncthing-gui-cert.path and reconcile the
+      pair.

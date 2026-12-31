@@ -1,60 +1,128 @@
 ---
-# Waits for the Syncthing REST API to answer and records which protocol it
-# currently speaks into the syncthing_api_tls fact. Included twice by
-# tasks/main.yml: before the GUI converge (to know how to reach it) and
-# after (the GUI converge itself flips tls on, and the fact must follow).
-# The probes hit /rest/noauth/health — no API key, no state change, and
-# they run for real in check mode so --check --diff stays accurate.
+# Waits for the Syncthing REST API to answer and records which address
+# and protocol it currently speaks into the syncthing_api_host /
+# syncthing_api_tls facts. Included twice by tasks/main.yml: before the
+# GUI converge (to know how to reach it) and after (the GUI converge
+# itself flips the bind and tls, and the facts must follow). The REST
+# modules in tasks/main.yml take their host: parameter from
+# syncthing_api_host, so the whole converge path speaks to whichever
+# address the running service is actually bound to.
 #
-# The GUI binds ONLY {{ nas_tailscale_ip }}:{{ syncthing_gui_port }}, so
-# every probe (and wait_for) targets that address. until/retries absorb a
-# just-restarted syncthing: the old process can still hold the port while
-# the new one is not serving the API yet.
+# Bind-agnostic by design: a REBUILT host keeps its device ID from the
+# vault identity seed but regenerates config.xml with syncthing's default
+# GUI bind of 127.0.0.1 — unreachable on {{ nas_tailscale_ip }} until the
+# GUI converge rewrites the address. Discovery therefore tries the
+# candidates in syncthing_api_candidate_hosts (the converged tailscale
+# bind first, loopback second) and stops at the first one that proves it
+# is the real Syncthing API.
+#
+# Identity, not reachability: a candidate is selected only after an
+# authenticated GET /rest/system/status with the API key read from
+# config.xml whose JSON body reports the expected device ID
+# (myID == syncthing_my_device_id). The key proves the caller; myID
+# proves the responder is the Syncthing instance whose identity was
+# seeded from the vault. The old unauthenticated health probe accepted
+# any HTTP 200, so a local process that bound the GUI port while
+# syncthing was down could impersonate the API and receive the GUI
+# password hash and API key from the module calls; a 200 that merely
+# accepts the key is still not identity. The API key is read on the host
+# (slurp, no_log) and is only sent to the candidate being probed;
+# plaintext HTTP is allowed only for the loopback candidates in
+# syncthing_api_plaintext_hosts, where it never leaves the host.
+#
+# Timing: each candidate gets one wait_for with the full
+# syncthing_api_wait_timeout, but the candidate tasks are gated on
+# syncthing_api_selected, so a converged host waits only on the tailscale
+# candidate (which answers immediately) and never burns the timeout on
+# loopback. A rebuilt host pays the timeout once on the unreachable
+# tailscale candidate before loopback succeeds.
+#
+# Check mode: wait_for, slurp and uri are skipped/gated under --check, so
+# the fact pre-seed below keeps --check --diff renderable and the
+# fail-loudly assert is gated out of check mode.
+#
+# until/retries absorb a just-restarted syncthing: the old process can
+# still hold the port while the new one is not serving the API yet.
 
-- name: Wait for the GUI port to accept connections
-  ansible.builtin.wait_for:
-    host: "{{ nas_tailscale_ip }}"
-    port: "{{ syncthing_gui_port }}"
-    timeout: "{{ syncthing_api_wait_timeout }}"
-
-- name: Probe whether the REST API answers over HTTPS
-  # validate_certs false: the LE certificate is issued for {{ tls_hostname }}
-  # but the API is contacted via {{ nas_tailscale_ip }}; the config.xml API
-  # key authenticates the caller instead.
-  ansible.builtin.uri:
-    url: "https://{{ nas_tailscale_ip }}:{{ syncthing_gui_port }}/rest/noauth/health"
-    validate_certs: false
-    status_code: 200
-    timeout: 5
-  register: syncthing_https_probe
-  failed_when: false
-  changed_when: false
-  until: (syncthing_https_probe.status | default(0)) == 200
-  retries: 12
-  delay: 5
-
-- name: Probe whether the REST API answers over HTTP
-  ansible.builtin.uri:
-    url: "http://{{ nas_tailscale_ip }}:{{ syncthing_gui_port }}/rest/noauth/health"
-    status_code: 200
-    timeout: 5
-  register: syncthing_http_probe
-  failed_when: false
-  changed_when: false
-  until: (syncthing_http_probe.status | default(0)) == 200
-  retries: 12
-  delay: 5
-  when: (syncthing_https_probe.status | default(0)) != 200
-
-- name: Record the protocol the REST API speaks
+- name: Pre-seed the API endpoint facts for check mode
+  # wait_for and uri are skipped under --check, so nothing below would
+  # set these facts; pre-seed them from the desired state so a --check
+  # run stays renderable instead of failing on unprobed facts.
   ansible.builtin.set_fact:
-    syncthing_api_tls: "{{ (syncthing_https_probe.status | default(0)) == 200 }}"
+    syncthing_api_host: "{{ nas_tailscale_ip }}"
+    syncthing_api_tls: "{{ syncthing_gui_tls | bool }}"
+  when: ansible_check_mode
 
-- name: Fail loudly unless the REST API answered on either protocol
+- name: Reset the API endpoint selection for this discovery pass
+  # api-wait.yml is included twice per converge; a selection left over
+  # from the first pass would skip the re-probe after the GUI restart.
+  ansible.builtin.set_fact:
+    syncthing_api_selected: false
+  when: not ansible_check_mode
+
+- name: Read config.xml for the API key
+  # The service was just started; on a first converge it may still be
+  # generating config.xml, so retry until the key is present. slurp runs
+  # in the privileged task context and no_log keeps the key out of the
+  # log and --diff output.
+  ansible.builtin.slurp:
+    src: "{{ syncthing_state_dir }}/config.xml"
+  register: syncthing_config_xml
+  no_log: true
+  failed_when: false
+  until: >-
+    syncthing_config_xml.content is defined
+    and (syncthing_config_xml.content | b64decode
+         | regex_findall('<apikey>([^<]+)</apikey>') | length > 0)
+  retries: 12
+  delay: 5
+  when: not ansible_check_mode
+
+- name: Extract the API key used to authenticate candidate endpoints
+  # no_log: the key is a credential; it is only passed to the
+  # authenticated probe tasks, which are no_log as well.
+  ansible.builtin.set_fact:
+    syncthing_api_key: >-
+      {{ syncthing_config_xml.content | default('') | b64decode
+         | regex_findall('<apikey>([^<]+)</apikey>')
+         | first | default('') }}
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Assert the API key was read from config.xml
   ansible.builtin.assert:
     that:
-      - syncthing_api_tls | bool or (syncthing_http_probe.status | default(0)) == 200
+      - (syncthing_api_key | default('')) | length > 0
     fail_msg: >-
-      The Syncthing REST API is not answering on
-      {{ nas_tailscale_ip }}:{{ syncthing_gui_port }} over HTTP or HTTPS —
-      check systemctl status syncthing@{{ syncthing_user }}.
+      No API key found in {{ syncthing_state_dir }}/config.xml — the
+      Syncthing API cannot be authenticated; check
+      systemctl status syncthing@{{ syncthing_user }}.
+  when: not ansible_check_mode
+
+- name: Discover and authenticate the API endpoint
+  # One candidate at a time, in preference order. The candidate tasks
+  # are gated on syncthing_api_selected, so once a candidate
+  # authenticates the remaining candidates are skipped and no further
+  # wait_for runs.
+  ansible.builtin.include_tasks: api-wait-candidate.yml
+  loop: "{{ syncthing_api_candidate_hosts }}"
+  loop_control:
+    label: "{{ item }}"
+  when:
+    - not ansible_check_mode
+    - not (syncthing_api_selected | default(false) | bool)
+
+- name: Fail loudly unless an authenticated API endpoint was found
+  # Gated out of check mode: the probes above are skipped under --check,
+  # so an ungated assert would fail every --check run on unprobed facts.
+  ansible.builtin.assert:
+    that:
+      - syncthing_api_selected | default(false) | bool
+    fail_msg: >-
+      No Syncthing REST API endpoint on
+      {{ syncthing_api_candidate_hosts | join(', ') }}:{{ syncthing_gui_port }}
+      authenticated with the API key from
+      {{ syncthing_state_dir }}/config.xml and reported device ID
+      {{ syncthing_my_device_id }} — check
+      systemctl status syncthing@{{ syncthing_user }}.
+  when: not ansible_check_mode

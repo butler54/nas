@@ -6,7 +6,11 @@
 # (syncthing_cert_b64, syncthing_key_b64, syncthing_gui_user,
 # syncthing_gui_password_hash) come from vault.yml.
 #
-# The folder/device tables below are the source of truth. group_vars must
+# The folder/device tables below are the role's desired state but are
+# NOT capture-verbatim: docs/capture/nas-state-20261231.txt records only
+# the syncthing GUI address — zero folder rows, zero device names or IDs
+# — so every table entry below is an unconverged guess pending capture
+# from the live host (see the TODO-CAPTURE markers). group_vars must
 # never define syncthing_folders/syncthing_devices: group vars beat role
 # defaults and would silently shadow these tables into a no-op converge
 # (pinned by tests/test_syncthing_role.py).
@@ -20,11 +24,34 @@ syncthing_uid: 1004
 syncthing_gui_port: 8384
 syncthing_api_wait_timeout: 120
 
-# TODO-CAPTURE: docs/capture/nas-state-20261231.txt truncates device IDs for
-# privacy, so the full IDs exist only on the live host. Paste them over the
-# REPLACE-WITH-FULL-ID stubs before the first converge — tasks/main.yml
-# refuses to converge devices/folders while a stub remains (Syncthing would
-# reject it with a cryptic HTTP 400). Device IDs are public identifiers,
+# Candidate addresses tasks/api-wait.yml probes for a running GUI, in
+# preference order: the converged tailscale bind first, then loopback — a
+# rebuilt host regenerates config.xml with syncthing's DEFAULT 127.0.0.1
+# bind until the GUI converge rewrites it. A candidate is only recorded
+# in syncthing_api_host after it answers an authenticated
+# /rest/system/status request with the config.xml API key and proves it
+# is this host's Syncthing instance by reporting the expected device ID
+# (myID), so reachability or a bare 200 never selects an endpoint.
+syncthing_api_candidate_hosts:
+  - "{{ nas_tailscale_ip }}"
+  - 127.0.0.1
+
+# Candidates allowed to answer over plaintext HTTP. Loopback only: the
+# API key then never leaves the host. This is what makes the pre-TLS
+# first converge (rebuilt/fresh host, or the live host's captured
+# 0.0.0.0 HTTP bind) work without sending the credential in plaintext
+# across the tailnet; every other candidate must answer HTTPS.
+syncthing_api_plaintext_hosts:
+  - 127.0.0.1
+  - ::1
+
+# TODO-CAPTURE: docs/capture/nas-state-20261231.txt contains no syncthing
+# device rows at all (only the GUI address line), so the names and IDs
+# below are unconverged guesses pending capture; the full IDs exist only
+# on the live host. Paste them over the REPLACE-WITH-FULL-ID stubs before
+# the first converge — tasks/main.yml refuses to converge devices/folders
+# while a stub ID or a TODO-CAPTURE name remains (Syncthing would reject
+# it with a cryptic HTTP 400). Device IDs are public identifiers,
 # not secrets.
 syncthing_my_device_id: HLHGDQO-REPLACE-WITH-FULL-ID  # nas (this host)
 
@@ -38,8 +65,9 @@ syncthing_devices:
   - name: TODO-CAPTURE  # 4th peer: name unrecoverable from the sanitized capture
     id: TODO-CAPTURE-REPLACE-WITH-FULL-ID
 
-# TODO-CAPTURE: the exact folder→device memberships exist only on the live
-# host (the sanitized capture does not include them). Each folder's
+# TODO-CAPTURE: the capture contains no syncthing folder rows either, so
+# the folder ids/labels/paths below — like the memberships — are
+# unconverged guesses pending capture from the live host. Each folder's
 # `devices` lists NAMES from syncthing_devices; the role maps them to IDs
 # and always appends this host's own ID, so the converged membership stays
 # idempotent. An empty list means "not captured yet": the existing
