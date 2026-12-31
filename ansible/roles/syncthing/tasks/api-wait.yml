@@ -1,28 +1,76 @@
 ---
-# Waits for the Syncthing REST API to answer and records which protocol it
-# currently speaks into the syncthing_api_tls fact. Included twice by
-# tasks/main.yml: before the GUI converge (to know how to reach it) and
-# after (the GUI converge itself flips tls on, and the fact must follow).
-# The probes hit /rest/noauth/health — no API key, no state change, and
-# they run for real in check mode so --check --diff stays accurate.
+# Waits for the Syncthing REST API to answer and records which address
+# and protocol it currently speaks into the syncthing_api_host /
+# syncthing_api_tls facts. Included twice by tasks/main.yml: before the
+# GUI converge (to know how to reach it) and after (the GUI converge
+# itself flips the bind and tls, and the facts must follow). The REST
+# modules in tasks/main.yml take their host: parameter from
+# syncthing_api_host, so the whole converge path speaks to whichever
+# address the running service is actually bound to.
 #
-# The GUI binds ONLY {{ nas_tailscale_ip }}:{{ syncthing_gui_port }}, so
-# every probe (and wait_for) targets that address. until/retries absorb a
-# just-restarted syncthing: the old process can still hold the port while
-# the new one is not serving the API yet.
+# Bind-agnostic by design: a REBUILT host keeps its device ID from the
+# vault identity seed but regenerates config.xml with syncthing's default
+# GUI bind of 127.0.0.1 — unreachable on {{ nas_tailscale_ip }} until the
+# GUI converge rewrites the address. The wait_for therefore tries the
+# candidates in syncthing_api_candidate_hosts (the converged tailscale
+# bind first, loopback second) and the first candidate that accepts a
+# connection wins. The /rest/noauth/health probes below then run against
+# the chosen address — no API key, no state change.
+#
+# Check mode: ansible.builtin.wait_for and ansible.builtin.uri do not
+# support check mode and are SKIPPED under --check, so the fact pre-seed
+# below keeps --check --diff renderable and the fail-loudly assert is
+# gated out of check mode (there is nothing to assert without probes).
+#
+# until/retries absorb a just-restarted syncthing: the old process can
+# still hold the port while the new one is not serving the API yet.
 
-- name: Wait for the GUI port to accept connections
+- name: Pre-seed the API endpoint facts for check mode
+  # wait_for and uri are skipped under --check, so nothing below would
+  # set these facts; pre-seed them from the desired state so a --check
+  # run stays renderable instead of failing on unprobed facts.
+  ansible.builtin.set_fact:
+    syncthing_api_host: "{{ nas_tailscale_ip }}"
+    syncthing_api_tls: "{{ syncthing_gui_tls | bool }}"
+  when: ansible_check_mode
+
+- name: Wait for the GUI port to accept connections on either bind address
+  # failed_when: false: a candidate that is not listening is expected,
+  # not a failure (loopback on a converged host, the tailscale IP on a
+  # rebuilt one) — the fail-loudly assert below reports when NEITHER
+  # candidate answers.
   ansible.builtin.wait_for:
-    host: "{{ nas_tailscale_ip }}"
+    host: "{{ item }}"
     port: "{{ syncthing_gui_port }}"
     timeout: "{{ syncthing_api_wait_timeout }}"
+  loop: "{{ syncthing_api_candidate_hosts }}"
+  register: syncthing_port_wait
+  failed_when: false
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Record the address the running GUI is reachable on
+  # Preference order = loop order above: the tailscale IP first (the
+  # converged bind), loopback second (a rebuilt host's fresh config.xml
+  # default). wait_for only sets msg when it FAILS, so a result without
+  # msg is a reachable candidate. If neither candidate answers, fall
+  # back to the tailscale IP so the probes below fail and the assert
+  # reports the outage.
+  ansible.builtin.set_fact:
+    syncthing_api_host: >-
+      {{ syncthing_port_wait.results
+         | selectattr('msg', 'undefined')
+         | map(attribute='item')
+         | first
+         | default(nas_tailscale_ip) }}
+  when: not ansible_check_mode
 
 - name: Probe whether the REST API answers over HTTPS
   # validate_certs false: the LE certificate is issued for {{ tls_hostname }}
-  # but the API is contacted via {{ nas_tailscale_ip }}; the config.xml API
+  # but the API is contacted via {{ syncthing_api_host }}; the config.xml API
   # key authenticates the caller instead.
   ansible.builtin.uri:
-    url: "https://{{ nas_tailscale_ip }}:{{ syncthing_gui_port }}/rest/noauth/health"
+    url: "https://{{ syncthing_api_host }}:{{ syncthing_gui_port }}/rest/noauth/health"
     validate_certs: false
     status_code: 200
     timeout: 5
@@ -32,10 +80,11 @@
   until: (syncthing_https_probe.status | default(0)) == 200
   retries: 12
   delay: 5
+  when: not ansible_check_mode
 
 - name: Probe whether the REST API answers over HTTP
   ansible.builtin.uri:
-    url: "http://{{ nas_tailscale_ip }}:{{ syncthing_gui_port }}/rest/noauth/health"
+    url: "http://{{ syncthing_api_host }}:{{ syncthing_gui_port }}/rest/noauth/health"
     status_code: 200
     timeout: 5
   register: syncthing_http_probe
@@ -44,17 +93,23 @@
   until: (syncthing_http_probe.status | default(0)) == 200
   retries: 12
   delay: 5
-  when: (syncthing_https_probe.status | default(0)) != 200
+  when:
+    - not ansible_check_mode
+    - (syncthing_https_probe.status | default(0)) != 200
 
 - name: Record the protocol the REST API speaks
   ansible.builtin.set_fact:
     syncthing_api_tls: "{{ (syncthing_https_probe.status | default(0)) == 200 }}"
+  when: not ansible_check_mode
 
 - name: Fail loudly unless the REST API answered on either protocol
+  # Gated out of check mode: the probes above are skipped under --check,
+  # so an ungated assert would fail every --check run on unprobed facts.
   ansible.builtin.assert:
     that:
       - syncthing_api_tls | bool or (syncthing_http_probe.status | default(0)) == 200
     fail_msg: >-
       The Syncthing REST API is not answering on
-      {{ nas_tailscale_ip }}:{{ syncthing_gui_port }} over HTTP or HTTPS —
+      {{ syncthing_api_host }}:{{ syncthing_gui_port }} over HTTP or HTTPS —
       check systemctl status syncthing@{{ syncthing_user }}.
+  when: not ansible_check_mode
