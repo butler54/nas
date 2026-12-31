@@ -1,0 +1,101 @@
+---
+# Role `syncthing` defaults. The service itself (syncthing@syncthing,
+# Debian unit shipped by the package the common role installs via
+# nas_extra_packages) plus the state dir, GUI address and GUI TLS flag come
+# from inventory/group_vars/nas/main.yml; the identity and GUI credentials
+# (syncthing_cert_b64, syncthing_key_b64, syncthing_gui_user,
+# syncthing_gui_password_hash) come from vault.yml.
+#
+# PRECEDENCE TRAP: group_vars/nas/main.yml still carries the placeholder
+# lines `syncthing_folders: []` and `syncthing_devices: []`. Group vars
+# beat role defaults, so those two lines must be removed for the tables
+# below to take effect (called out in the role's PR).
+
+# The account the service runs as; uid pinned from the live capture and
+# asserted in tasks/main.yml — drift must fail the play loudly instead of
+# silently writing folder data as a wrong uid.
+syncthing_user: syncthing
+syncthing_uid: 1004
+
+syncthing_gui_port: 8384
+syncthing_api_wait_timeout: 120
+
+# TODO-CAPTURE: docs/capture/nas-state-20261231.txt truncates device IDs for
+# privacy, so the full IDs exist only on the live host. Paste them over the
+# REPLACE-WITH-FULL-ID stubs before the first converge — tasks/main.yml
+# refuses to converge devices/folders while a stub remains (Syncthing would
+# reject it with a cryptic HTTP 400). Device IDs are public identifiers,
+# not secrets.
+syncthing_my_device_id: HLHGDQO-REPLACE-WITH-FULL-ID  # nas (this host)
+
+syncthing_devices:
+  - name: chbutler-mac
+    id: VWAVJ4Q-REPLACE-WITH-FULL-ID
+  - name: donnager
+    id: X3VD423-REPLACE-WITH-FULL-ID
+  - name: Santiago
+    id: BL333PB-REPLACE-WITH-FULL-ID
+  - name: TODO-CAPTURE  # 4th peer: name unrecoverable from the sanitized capture
+    id: TODO-CAPTURE-REPLACE-WITH-FULL-ID
+
+# TODO-CAPTURE: the exact folder→device memberships exist only on the live
+# host (the sanitized capture does not include them). Each folder's
+# `devices` lists NAMES from syncthing_devices; the role maps them to IDs
+# and always appends this host's own ID, so the converged membership stays
+# idempotent. An empty list means "not captured yet": the existing
+# membership is left untouched. This role never prunes — no folder, device
+# or membership is ever removed (state: absent is never used).
+syncthing_folders:
+  - id: cohrf-mzys2
+    label: security
+    path: "{{ nas_data_mount }}/syncthing/security"
+    devices: []
+  - id: default
+    label: Default Folder
+    path: "/home/{{ syncthing_user }}/Sync"
+    devices: []
+  - id: digital-assets
+    label: ""
+    path: "{{ nas_data_mount }}/syncthing/digital-assets"
+    devices: []
+  - id: hpits-wmfnr
+    label: darktable
+    path: "{{ nas_data_mount }}/syncthing/darktable"
+    devices: []
+  - id: npbhs-xjtxo
+    label: tax
+    path: "{{ nas_data_mount }}/syncthing/tax"
+    devices: []
+  - id: personal
+    label: ""
+    path: "{{ nas_data_mount }}/syncthing/personal"
+    devices: []
+  - id: steph
+    label: ""
+    path: "{{ nas_data_mount }}/syncthing/steph"
+    devices: []
+  - id: umpuw-m9rb4
+    label: chris-steph
+    path: "{{ nas_data_mount }}/syncthing/chris-steph"
+    devices: []
+  - id: visas
+    label: ""
+    path: "{{ nas_data_mount }}/syncthing/visas"
+    devices: []
+  - id: wuart-mxeyw
+    label: maraquita
+    path: "{{ nas_data_mount }}/syncthing/maraquita"
+    devices: []
+  - id: z6sz5-fbrkp
+    label: Photos
+    path: "{{ nas_data_mount }}/syncthing/Photos"
+    devices: []
+
+# Global options (merge-only converge: nothing else under
+# /rest/config/options is touched). Capture-verified: global discovery,
+# relays and NAT traversal on, the default listener set.
+syncthing_global_announce_enabled: true
+syncthing_relays_enabled: true
+syncthing_nat_enabled: true
+syncthing_listen_addresses:
+  - default
