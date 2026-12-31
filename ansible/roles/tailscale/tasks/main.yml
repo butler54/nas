@@ -8,6 +8,7 @@
     cmd: timeout 10 tailscale status --json
   changed_when: false
   failed_when: false
+  check_mode: false
   register: tailscale_status_probe
 
 - name: Record whether the node is already registered with the tailnet
