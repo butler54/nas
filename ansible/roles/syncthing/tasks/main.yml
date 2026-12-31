@@ -53,11 +53,11 @@
   # wrong account — fail loudly instead of converging.
   ansible.builtin.assert:
     that:
-      - syncthing_getent.getent_passwd[syncthing_user][2] | int == syncthing_uid | int
+      - getent_passwd[syncthing_user][2] | int == syncthing_uid | int
     fail_msg: >-
       The {{ syncthing_user }} account is missing or its uid drifted:
       expected {{ syncthing_uid }} (live capture), got
-      "{{ syncthing_getent.getent_passwd[syncthing_user] | default(none) }}".
+      "{{ getent_passwd[syncthing_user] | default(none) }}".
 
 - name: Ensure the state dir exists (holds config.xml, identity, GUI certs)
   ansible.builtin.file:
