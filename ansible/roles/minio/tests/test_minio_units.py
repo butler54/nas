@@ -55,9 +55,13 @@ def test_patcher_stays_a_no_op():
     # patch-minio-unit.sh exits 0 ("already carries") only when BOTH the
     # space-delimited volume argument and the certs-dir flag are present
     # in the unit file as written; it must never find a reason to patch.
+    # Inkling review #7: also pin single-occurrence — a second, non-:ro
+    # certs volume would silently defeat the mount (podman keeps the last).
     unit = render("container-minio-app.service.j2")
-    assert " -v /etc/tailscale-certs/minio:/certs:ro " in unit
-    assert "--certs-dir /certs" in unit
+    assert unit.count(" -v /etc/tailscale-certs/minio:/certs:ro ") == 1
+    assert unit.count("--certs-dir /certs") == 1
+    assert ":/certs:" not in unit.replace("/etc/tailscale-certs/minio:/certs:ro", "", 1)
+    assert "--certs-dir" in unit
 
 
 def test_container_unit_shape():

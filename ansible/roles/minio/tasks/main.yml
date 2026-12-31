@@ -48,16 +48,22 @@
     path: "{{ minio_data_dir }}"
   register: minio_data_dir_stat
 
-- name: Assert the data dir exists (asserted, never created)
+- name: Assert the data dir exists and is usable by MinIO (asserted, never created)
   # If it were missing, podman would create it root-owned and MinIO could
   # not write — fail here instead, loudly (live converge only, docs/design.md).
+  # Inkling review #4: existence alone is not enough — must be a directory
+  # owned by the container uid.
   ansible.builtin.assert:
     that:
       - minio_data_dir_stat.stat.exists
+      - minio_data_dir_stat.stat.isdir
+      - minio_data_dir_stat.stat.uid | int == minio_uid | int
     fail_msg: >-
-      {{ minio_data_dir }} does not exist. It is the OMV `s3` shared folder
-      (created by OMV, converged by the omv role); a bare box is a runbook,
-      not automation (docs/design.md).
+      {{ minio_data_dir }} must be an existing directory owned by uid
+      {{ minio_uid }} (user s3). It is the OMV `s3` shared folder (created
+      by OMV, converged by the omv role); a bare box is a runbook, not
+      automation (docs/design.md). Found:
+      {{ minio_data_dir_stat.stat | to_nice_json }}
 
 - name: Ensure the certs dir exists (root-owned, group-traversable — tls patcher layout)
   # Same layout tls/patch-minio-unit.sh creates (finding #9), so this role
@@ -94,12 +100,14 @@
 - name: Install the MinIO systemd units
   # no_log: the rendered container unit carries the root credentials in
   # ExecStart (as on the live host); --diff would otherwise print them.
+  # Container unit is 0640 root:root (Inkling review #1): it embeds the S3
+  # root credentials; the pod unit is credential-free and stays 0644.
   ansible.builtin.template:
     src: "{{ item.src }}"
     dest: "/etc/systemd/system/{{ item.dest }}"
     owner: root
     group: root
-    mode: "0644"
+    mode: "{{ '0640' if 'container' in item.dest else '0644' }}"
   loop:
     - src: pod-minio.service.j2
       dest: pod-minio.service
