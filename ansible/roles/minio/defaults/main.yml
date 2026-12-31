@@ -1,0 +1,18 @@
+---
+# Role `minio` defaults. Non-secret desired state (image, data dir, ports,
+# TLS hostname, server/browser URLs, buckets) lives in
+# inventory/group_vars/nas/main.yml; root credentials live in vault.yml
+# (minio_root_user, minio_root_password).
+
+# The unprivileged account the container runs and writes data as. The
+# uid/gid are pinned into the unit's `-u` and asserted against the live
+# account (tasks/main.yml) — drift fails the play loudly instead of
+# silently writing data as a wrong uid.
+minio_user: s3
+minio_uid: 994
+minio_gid: 100
+
+# Must stay in lockstep with tls/patch-minio-unit.sh (MINIO_CERT_DIR): the
+# patcher greps the rendered unit for this exact volume argument. The
+# templates bake it in, which is what makes the patcher a permanent no-op.
+minio_certs_dir: /etc/tailscale-certs/minio

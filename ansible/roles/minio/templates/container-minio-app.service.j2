@@ -1,0 +1,28 @@
+# Managed by Ansible (roles/minio); byte-modelled on the live unit OMV's s3
+# plugin rendered (podman generate systemd shape). The TLS arguments baked
+# into ExecStart below are exactly the ones tls/patch-minio-unit.sh
+# idempotently enforces, so the weekly tls renewal's re-patch of this unit
+# stays a no-op; do not drop them without updating the patcher. Not a
+# quadlet — see the role header in roles/minio/tasks/main.yml.
+[Unit]
+Description=Podman container-minio-app.service
+Documentation=man:podman-generate-systemd(1)
+Wants=network-online.target
+After=network-online.target
+BindsTo=pod-minio.service
+After=pod-minio.service
+RequiresMountsFor={{ minio_data_dir }}
+
+[Service]
+Environment=PODMAN_SYSTEMD_UNIT=%n
+Restart=on-failure
+TimeoutStopSec=70
+ExecStartPre=/bin/rm -f %t/container-minio-app.pid %t/container-minio-app.ctr-id
+ExecStart=/usr/bin/podman run --conmon-pidfile %t/container-minio-app.pid --cidfile %t/container-minio-app.ctr-id --cgroups=no-conmon --pod-id-file %t/pod-minio.pod-id -d --replace --pull=never --name=minio-app -e MINIO_ROOT_USER={{ minio_root_user }} -e MINIO_ROOT_PASSWORD={{ minio_root_password }} -e MINIO_SERVER_URL={{ minio_server_url }} -e MINIO_BROWSER_REDIRECT_URL={{ minio_browser_redirect_url }} -v {{ minio_data_dir }}:/data/ -v {{ minio_certs_dir }}:/certs:ro -v /etc/minio-resolv.conf:/etc/resolv.conf:ro -v /etc/minio-hosts:/etc/hosts:ro -u {{ minio_uid }}:{{ minio_gid }} {{ minio_image }} server /data/ --address ":{{ minio_api_port }}" --console-address ":{{ minio_console_port }}" --certs-dir /certs
+ExecStop=/usr/bin/podman stop --ignore --cidfile %t/container-minio-app.ctr-id -t 10
+ExecStopPost=/usr/bin/podman rm --ignore -f --cidfile %t/container-minio-app.ctr-id
+Type=forking
+PIDFile=%t/container-minio-app.pid
+
+[Install]
+WantedBy=multi-user.target

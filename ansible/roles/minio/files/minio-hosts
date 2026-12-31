@@ -1,0 +1,13 @@
+127.0.0.1	localhost.localdomain localhost
+127.0.1.1	nas.thebutlers.me nas
+::1	localhost ip6-localhost ip6-loopback nas.thebutlers.me nas
+fe00::0	ip6-localnet
+ff00::0	ip6-mcastprefix
+ff02::1	ip6-allnodes
+ff02::2	ip6-allrouters
+ff02::3	ip6-allhosts
+10.88.0.1	host.containers.internal host.docker.internal
+10.88.0.41	minio ec09cf5b3766-infra
+127.0.0.1	minio-app
+# added 2026-12-25: MagicDNS is unreachable from podman bridge; pin the tailnet name
+100.102.229.31	nas.story-beta.ts.net

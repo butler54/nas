@@ -1,0 +1,178 @@
+---
+# Role `minio` — the S3 server as a podman pod, converged from the live
+# capture (docs/capture/nas-state-20261231.txt): two systemd units (pod +
+# container, podman-generate-systemd shape) with TLS baked in, buckets
+# created over the S3 API, health-checked.
+#
+# DESIGN (decided): unit files, NOT quadlet. The proven tls module's
+# self-repair patcher (tls/patch-minio-unit.sh, installed as
+# /usr/local/sbin/tls-patch-minio-unit) idempotently patches
+# /etc/systemd/system/container-minio-app.service to keep the read-only
+# certs volume and --certs-dir present, and the weekly tls renewal re-runs
+# it. These templates render the already-patched shape, so the patcher
+# stays a permanent no-op instead of fighting a quadlet over a file it no
+# longer targets.
+#
+# Dependency direction (live): container-minio-app BindsTo pod-minio, NOT
+# the other way — starting the pod alone does not start the container, so
+# both units are enabled and started explicitly.
+#
+# The container runs as the unprivileged `s3` account and writes data as
+# its uid; the uid/gid are pinned in defaults and asserted against the
+# host so silent drift fails the play. The data dir is the OMV shared
+# folder `s3` (converged by the omv role) — asserted here, never created.
+#
+# resolv.conf/hosts overrides are the capture verbatim: the podman bridge
+# cannot reach MagicDNS, so the tailnet name is pinned by IP inside the
+# container.
+
+- name: Look up the s3 account the container runs as
+  ansible.builtin.command:
+    cmd: getent passwd {{ minio_user }}
+  register: minio_s3_lookup
+  changed_when: false
+
+- name: Assert the s3 account matches the pinned uid/gid
+  ansible.builtin.assert:
+    that:
+      - minio_s3_lookup.stdout is match('^{{ minio_user }}:[^:]+:{{ minio_uid }}:{{ minio_gid }}:')
+    fail_msg: >-
+      The {{ minio_user }} account is missing or its uid/gid drifted: expected
+      uid {{ minio_uid }} / gid {{ minio_gid }}, got "{{ minio_s3_lookup.stdout }}".
+      The MinIO container runs and writes data as this account
+      (-u {{ minio_uid }}:{{ minio_gid }} in the unit) — reconcile
+      defaults/main.yml or the account before converging.
+
+- name: Stat the MinIO data dir (the OMV s3 shared folder)
+  ansible.builtin.stat:
+    path: "{{ minio_data_dir }}"
+  register: minio_data_dir_stat
+
+- name: Assert the data dir exists (asserted, never created)
+  # If it were missing, podman would create it root-owned and MinIO could
+  # not write — fail here instead, loudly (live converge only, docs/design.md).
+  ansible.builtin.assert:
+    that:
+      - minio_data_dir_stat.stat.exists
+    fail_msg: >-
+      {{ minio_data_dir }} does not exist. It is the OMV `s3` shared folder
+      (created by OMV, converged by the omv role); a bare box is a runbook,
+      not automation (docs/design.md).
+
+- name: Ensure the certs dir exists (root-owned, group-traversable — tls patcher layout)
+  # Same layout tls/patch-minio-unit.sh creates (finding #9), so this role
+  # never depends on the tls role having run (site.yml converges tls first
+  # anyway). The parent stays root:users so the internet-adjacent S3 server
+  # cannot mutate its own served certificate; only CAs/ (below) is
+  # MinIO-writable.
+  ansible.builtin.file:
+    path: "{{ minio_certs_dir }}"
+    state: directory
+    owner: root
+    group: users
+    mode: "0755"
+
+- name: Ensure the certs CAs dir exists (the one subtree MinIO writes)
+  # MinIO's os.MkdirAll on /certs/CAs fails on the read-only certs mount
+  # unless the dir already exists (finding #9), so it must pre-exist before
+  # the units start. Owner is the s3 account; group `users` is its primary
+  # group, asserted above.
+  ansible.builtin.file:
+    path: "{{ minio_certs_dir }}/CAs"
+    state: directory
+    owner: "{{ minio_user }}"
+    group: users
+    mode: "0750"
+
+- name: Ensure the pinned image is present locally
+  # The unit runs with --pull=never, so the digest-pinned image must exist
+  # before the container starts; on the live host this is a no-op inspect.
+  containers.podman.podman_image:
+    name: "{{ minio_image }}"
+    state: present
+
+- name: Install the MinIO systemd units
+  # no_log: the rendered container unit carries the root credentials in
+  # ExecStart (as on the live host); --diff would otherwise print them.
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "/etc/systemd/system/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - src: pod-minio.service.j2
+      dest: pod-minio.service
+    - src: container-minio-app.service.j2
+      dest: container-minio-app.service
+  no_log: true
+  notify:
+    - Reload systemd daemon
+    - Restart minio
+
+- name: Install the container resolv.conf and hosts overrides
+  # Capture-verbatim. Bind-mounted single files: the copy replaces the
+  # inode, and a running container keeps seeing the old one until it
+  # restarts — hence the notify.
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - src: minio-resolv.conf
+      dest: /etc/minio-resolv.conf
+    - src: minio-hosts
+      dest: /etc/minio-hosts
+  notify: Restart minio
+
+- name: Flush handlers so systemd knows the new units before they start
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the MinIO pod
+  ansible.builtin.systemd:
+    name: pod-minio
+    enabled: true
+    state: started
+
+- name: Enable and start the MinIO container
+  # BindsTo=pod-minio pulls the pod up with the container; the reverse is
+  # not true, so both units are started explicitly. These are idempotent
+  # no-ops on a converged host; converge changes restart via the handler.
+  ansible.builtin.systemd:
+    name: container-minio-app
+    enabled: true
+    state: started
+
+- name: Verify MinIO answers the live health check over TLS
+  # Readiness gate for the bucket task below (a freshly (re)started
+  # container needs a few seconds to bind its ports) and the role's
+  # post-check: a 200 over validated TLS proves pod, container, certs and
+  # DNS all work end-to-end.
+  ansible.builtin.uri:
+    url: "https://{{ minio_tls_hostname }}:{{ minio_api_port }}/minio/health/live"
+    status_code: 200
+    timeout: 10
+  register: minio_health
+  retries: 10
+  delay: 5
+  until: minio_health.status == 200
+  changed_when: false
+
+- name: Install python3-boto3 (the s3_bucket module needs botocore on the target)
+  ansible.builtin.apt:
+    name: python3-boto3
+    state: present
+
+- name: Ensure the declared buckets exist
+  # no_log: the task args carry the MinIO root credentials. TLS validates
+  # against the Let's Encrypt chain in the default CA bundle.
+  amazon.aws.s3_bucket:
+    name: "{{ item }}"
+    endpoint_url: "https://{{ minio_tls_hostname }}:{{ minio_api_port }}"
+    access_key: "{{ minio_root_user }}"
+    secret_key: "{{ minio_root_password }}"
+    state: present
+  loop: "{{ minio_buckets }}"
+  no_log: true

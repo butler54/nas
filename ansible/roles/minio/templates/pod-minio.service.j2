@@ -1,0 +1,24 @@
+# Managed by Ansible (roles/minio); byte-modelled on the live unit OMV's s3
+# plugin rendered (podman generate systemd shape). Not a quadlet — the tls
+# module's self-repair patcher targets these unit files; see the role header
+# in roles/minio/tasks/main.yml.
+[Unit]
+Description=Podman pod-minio.service
+Documentation=man:podman-generate-systemd(1)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Environment=PODMAN_SYSTEMD_UNIT=%n
+Restart=on-failure
+TimeoutStopSec=70
+ExecStartPre=/bin/rm -f %t/pod-minio.pod-id %t/pod-minio.pid
+ExecStartPre=/usr/bin/podman pod create --infra-conmon-pidfile %t/pod-minio.pid --pod-id-file %t/pod-minio.pod-id --name=minio -p {{ minio_api_port }}:{{ minio_api_port }} -p {{ minio_console_port }}:{{ minio_console_port }} --replace
+ExecStart=/usr/bin/podman pod start --pod-id-file %t/pod-minio.pod-id
+ExecStop=/usr/bin/podman pod stop --ignore --pod-id-file %t/pod-minio.pod-id
+ExecStopPost=/usr/bin/podman pod rm --ignore -f --pod-id-file %t/pod-minio.pod-id
+Type=forking
+PIDFile=%t/pod-minio.pid
+
+[Install]
+WantedBy=multi-user.target
