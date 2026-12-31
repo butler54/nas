@@ -27,12 +27,22 @@ syncthing_api_wait_timeout: 120
 # Candidate addresses tasks/api-wait.yml probes for a running GUI, in
 # preference order: the converged tailscale bind first, then loopback — a
 # rebuilt host regenerates config.xml with syncthing's DEFAULT 127.0.0.1
-# bind until the GUI converge rewrites it, and the recorded
-# syncthing_api_host fact (used as host: by every REST module call) keeps
-# the whole converge path working against either bind.
+# bind until the GUI converge rewrites it. A candidate is only recorded
+# in syncthing_api_host after it answers an authenticated
+# /rest/system/status request with the config.xml API key, so
+# reachability alone never selects an endpoint.
 syncthing_api_candidate_hosts:
   - "{{ nas_tailscale_ip }}"
   - 127.0.0.1
+
+# Candidates allowed to answer over plaintext HTTP. Loopback only: the
+# API key then never leaves the host. This is what makes the pre-TLS
+# first converge (rebuilt/fresh host, or the live host's captured
+# 0.0.0.0 HTTP bind) work without sending the credential in plaintext
+# across the tailnet; every other candidate must answer HTTPS.
+syncthing_api_plaintext_hosts:
+  - 127.0.0.1
+  - ::1
 
 # TODO-CAPTURE: docs/capture/nas-state-20261231.txt contains no syncthing
 # device rows at all (only the GUI address line), so the names and IDs

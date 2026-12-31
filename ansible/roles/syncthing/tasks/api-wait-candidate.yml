@@ -1,0 +1,91 @@
+---
+# One candidate endpoint for api-wait.yml. Included once per entry in
+# syncthing_api_candidate_hosts, in preference order. Every task is
+# gated on syncthing_api_selected so that once an earlier candidate has
+# authenticated, the remaining candidates are skipped entirely — in
+# particular no wait_for burns syncthing_api_wait_timeout on a closed
+# port after a reachable endpoint was already found.
+#
+# Selection requires an authenticated GET /rest/system/status with the
+# API key read from config.xml. A bare TCP connect or an unauthenticated
+# health-endpoint 200 is not identity: a local process that binds the
+# GUI port while syncthing is down could otherwise receive the GUI
+# password hash and API key from the module calls in tasks/main.yml.
+
+- name: "Wait for the GUI port on {{ item }}"
+  # failed_when: false: an unreachable candidate is expected, not a
+  # failure (loopback on a converged host, the tailscale IP on a rebuilt
+  # one) — the fail-loudly assert in api-wait.yml reports when no
+  # candidate authenticates.
+  ansible.builtin.wait_for:
+    host: "{{ item }}"
+    port: "{{ syncthing_gui_port }}"
+    timeout: "{{ syncthing_api_wait_timeout }}"
+  register: syncthing_candidate_port_wait
+  failed_when: false
+  changed_when: false
+  when: not (syncthing_api_selected | default(false) | bool)
+
+- name: "Authenticate {{ item }} over HTTPS"
+  # validate_certs false: the LE certificate is issued for
+  # {{ tls_hostname }} but the API is contacted via the candidate IP;
+  # the config.xml API key authenticates the endpoint instead.
+  ansible.builtin.uri:
+    url: "https://{{ item }}:{{ syncthing_gui_port }}/rest/system/status"
+    headers:
+      X-API-Key: "{{ syncthing_api_key }}"
+    validate_certs: false
+    status_code: 200
+    timeout: 5
+  register: syncthing_candidate_https_probe
+  failed_when: false
+  changed_when: false
+  no_log: true  # the request carries the API key
+  until: (syncthing_candidate_https_probe.status | default(0)) == 200
+  retries: 12
+  delay: 5
+  when:
+    - not (syncthing_api_selected | default(false) | bool)
+    - syncthing_candidate_port_wait.msg is not defined
+
+- name: "Authenticate {{ item }} over loopback HTTP"
+  # Plaintext HTTP is only allowed for loopback, where the API key never
+  # leaves the host. A tailscale-bound HTTP endpoint is not trusted: the
+  # credential would cross the network in plaintext. Loopback HTTP is
+  # what a rebuilt/fresh host serves before the GUI converge enables TLS.
+  ansible.builtin.uri:
+    url: "http://{{ item }}:{{ syncthing_gui_port }}/rest/system/status"
+    headers:
+      X-API-Key: "{{ syncthing_api_key }}"
+    status_code: 200
+    timeout: 5
+  register: syncthing_candidate_http_probe
+  failed_when: false
+  changed_when: false
+  no_log: true  # the request carries the API key
+  until: (syncthing_candidate_http_probe.status | default(0)) == 200
+  retries: 12
+  delay: 5
+  when:
+    - not (syncthing_api_selected | default(false) | bool)
+    - syncthing_candidate_port_wait.msg is not defined
+    - (syncthing_candidate_https_probe.status | default(0)) != 200
+    - item in syncthing_api_plaintext_hosts
+
+- name: "Select {{ item }} (HTTPS)"
+  ansible.builtin.set_fact:
+    syncthing_api_host: "{{ item }}"
+    syncthing_api_tls: true
+    syncthing_api_selected: true
+  when:
+    - not (syncthing_api_selected | default(false) | bool)
+    - (syncthing_candidate_https_probe.status | default(0)) == 200
+
+- name: "Select {{ item }} (loopback HTTP)"
+  ansible.builtin.set_fact:
+    syncthing_api_host: "{{ item }}"
+    syncthing_api_tls: false
+    syncthing_api_selected: true
+  when:
+    - not (syncthing_api_selected | default(false) | bool)
+    - (syncthing_candidate_http_probe.status | default(0)) == 200

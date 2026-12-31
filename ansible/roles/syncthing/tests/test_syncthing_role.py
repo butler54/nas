@@ -15,9 +15,11 @@ inventory/group_vars/nas/main.yml and the role defaults) and pins:
   folders while they remain);
 - the GUI binds exactly ONE address — the tailscale IP — and group_vars
   must not shadow the role-default folder/device tables;
-- the API-wait/converge path is bind-agnostic (probes both the tailscale
-  IP and loopback, REST modules speak to the probed syncthing_api_host)
-  and survives check mode (pre-seeded facts, gated probes/assert);
+- the API-wait/converge path is bind-agnostic (tries the tailscale IP
+  and loopback, REST modules speak to the probed syncthing_api_host),
+  authenticates each candidate with the config.xml API key before
+  selecting it, stops trying candidates once one authenticates, and
+  survives check mode (pre-seeded facts, gated probes/assert);
 - the identity seed is installed only as a complete pair (a lone cert.pem
   or key.pem fails the run before anything is written);
 - folder type/paused are opt-in per folder, never forced;
@@ -132,7 +134,7 @@ def test_rest_calls_use_the_probed_api_host():
     # The GUI may bind either the tailscale IP (converged host) or
     # loopback (a rebuilt host regenerates config.xml with syncthing's
     # default bind until the GUI converge rewrites it). api-wait.yml
-    # probes the candidates and records the reachable one in
+    # authenticates the candidates and records the selected one in
     # syncthing_api_host; every REST module call must speak to that fact,
     # not to a hardcoded address.
     tasks = load_tasks()
@@ -146,36 +148,69 @@ def test_rest_calls_use_the_probed_api_host():
         assert mod["validate_certs"] is False
 
     wait = load_tasks("api-wait")
+    candidate = load_tasks("api-wait-candidate")
+    defaults = load_defaults()
 
-    # Both candidate addresses are probed, tailscale IP first (the
+    # Both candidate addresses are tried, tailscale IP first (the
     # converged bind), loopback second (the rebuild default).
-    assert load_defaults()["syncthing_api_candidate_hosts"] == [
+    assert defaults["syncthing_api_candidate_hosts"] == [
         "{{ nas_tailscale_ip }}", "127.0.0.1"]
+    # Plaintext HTTP is loopback-only: the API key never leaves the host.
+    assert defaults["syncthing_api_plaintext_hosts"] == [
+        "127.0.0.1", "::1"]
 
-    wait_task = find_task(wait, "ansible.builtin.wait_for")
+    # The candidate loop is gated on the selection fact, so once one
+    # endpoint authenticates the remaining candidates do no work — in
+    # particular no wait_for burns the full timeout on a closed port.
+    include = wait[task_index(
+        wait, "Discover and authenticate the API endpoint")]
+    assert include["ansible.builtin.include_tasks"] == "api-wait-candidate.yml"
+    assert include["loop"] == "{{ syncthing_api_candidate_hosts }}"
+    assert any("syncthing_api_selected" in str(c)
+               for c in include["when"])
+    for task in candidate:
+        when = task.get("when", [])
+        conditions = [when] if isinstance(when, str) else when
+        assert any("syncthing_api_selected" in str(c) for c in conditions), \
+            task["name"]
+
+    # The API key is read from config.xml in the privileged context and
+    # never logged; the unauthenticated health endpoint is not trusted.
+    slurp = wait[task_index(wait, "Read config.xml for the API key")]
+    assert slurp["ansible.builtin.slurp"]["src"] == \
+        "{{ syncthing_state_dir }}/config.xml"
+    assert slurp["no_log"] is True
+    assert slurp["failed_when"] is False
+    assert "regex_findall" in slurp["until"]
+    key_fact = wait[task_index(
+        wait, "Extract the API key used to authenticate candidate endpoints")]
+    assert key_fact["no_log"] is True
+    assert "regex_findall" in \
+        key_fact["ansible.builtin.set_fact"]["syncthing_api_key"]
+    for name in ("api-wait", "api-wait-candidate"):
+        text = (ROLE / "tasks" / f"{name}.yml").read_text()
+        assert "/rest/noauth/health" not in text
+
+    wait_task = find_task(candidate, "ansible.builtin.wait_for")
     port_wait = wait_task["ansible.builtin.wait_for"]
     assert port_wait["host"] == "{{ item }}"
     assert port_wait["timeout"] == "{{ syncthing_api_wait_timeout }}"
-    assert wait_task["loop"] == "{{ syncthing_api_candidate_hosts }}"
+    # One wait_for per candidate, not a loop over all candidates: the
+    # candidate file is included once per candidate instead.
+    assert "loop" not in wait_task
     # A candidate that is not listening is expected, not a failure —
-    # the fail-loudly assert reports when NEITHER candidate answers.
+    # the fail-loudly assert reports when NO candidate authenticates.
     assert wait_task["failed_when"] is False
 
-    # The reachable candidate is recorded in syncthing_api_host: first
-    # result without a msg (wait_for only sets msg on failure), falling
-    # back to the tailscale IP so the probes fail loudly if none answers.
-    pick = wait[task_index(
-        wait, "Record the address the running GUI is reachable on")][
-        "ansible.builtin.set_fact"]["syncthing_api_host"]
-    assert "selectattr('msg', 'undefined')" in pick
-    assert "first" in pick
-    assert "default(nas_tailscale_ip)" in pick
-
-    probes = [t for t in wait if "ansible.builtin.uri" in t]
+    probes = [t for t in candidate if "ansible.builtin.uri" in t]
     assert len(probes) == 2
     for task in probes:
         mod = task["ansible.builtin.uri"]
-        assert "{{ syncthing_api_host }}" in mod["url"]
+        assert "{{ item }}" in mod["url"]
+        assert "/rest/system/status" in mod["url"]
+        assert "noauth" not in mod["url"]
+        assert mod["headers"]["X-API-Key"] == "{{ syncthing_api_key }}"
+        assert task["no_log"] is True
         # A just-restarted syncthing can accept TCP before serving the
         # API — the probes retry instead of racing it.
         assert task["retries"] == 12
@@ -183,13 +218,45 @@ def test_rest_calls_use_the_probed_api_host():
         assert task["until"]
         assert task["failed_when"] is False
     # The HTTPS probe keeps validate_certs false: the LE SAN is the ts.net
-    # name while the API is reached by IP.
+    # name while the API is reached by IP. The API key, not the
+    # certificate, authenticates the endpoint.
     https_mod = probes[0]["ansible.builtin.uri"]
     assert https_mod["url"].startswith("https://")
     assert https_mod["validate_certs"] is False
-    # The HTTP probe only runs when the HTTPS probe did not answer.
+    # The HTTP probe only runs when HTTPS did not answer, and only for a
+    # loopback candidate (plaintext credentials never cross the network).
     when = probes[1]["when"]
-    assert any("syncthing_https_probe" in str(c) for c in when)
+    assert any("syncthing_candidate_https_probe" in str(c) for c in when)
+    assert any("syncthing_api_plaintext_hosts" in str(c) for c in when)
+
+    # Selection is recorded only from an authenticated 200, and the
+    # selection fact stops the remaining candidates.
+    https_select = candidate[task_index(
+        candidate, "Select {{ item }} (HTTPS)")]
+    assert https_select["ansible.builtin.set_fact"] == {
+        "syncthing_api_host": "{{ item }}",
+        "syncthing_api_tls": True,
+        "syncthing_api_selected": True,
+    }
+    assert any("syncthing_candidate_https_probe.status" in str(c)
+               for c in https_select["when"])
+    http_select = candidate[task_index(
+        candidate, "Select {{ item }} (loopback HTTP)")]
+    assert http_select["ansible.builtin.set_fact"] == {
+        "syncthing_api_host": "{{ item }}",
+        "syncthing_api_tls": False,
+        "syncthing_api_selected": True,
+    }
+    assert any("syncthing_candidate_http_probe.status" in str(c)
+               for c in http_select["when"])
+
+    # api-wait.yml runs twice per converge, so the selection must be
+    # reset at the start of each pass or the post-restart re-probe would
+    # be skipped.
+    reset = wait[task_index(
+        wait, "Reset the API endpoint selection for this discovery pass")]
+    assert reset["ansible.builtin.set_fact"] == {
+        "syncthing_api_selected": False}
 
 
 def test_api_wait_is_check_mode_safe():
@@ -210,17 +277,18 @@ def test_api_wait_is_check_mode_safe():
     assert facts["syncthing_api_tls"] == "{{ syncthing_gui_tls | bool }}"
 
     # Everything that needs probe results is gated out of check mode.
-    gated = ("Wait for the GUI port to accept connections on either bind address",
-             "Record the address the running GUI is reachable on",
-             "Record the protocol the REST API speaks",
-             "Fail loudly unless the REST API answered on either protocol")
+    gated = (
+        "Reset the API endpoint selection for this discovery pass",
+        "Read config.xml for the API key",
+        "Extract the API key used to authenticate candidate endpoints",
+        "Assert the API key was read from config.xml",
+        "Discover and authenticate the API endpoint",
+        "Fail loudly unless an authenticated API endpoint was found",
+    )
     for name in gated:
         when = wait[task_index(wait, name)]["when"]
         conditions = [when] if isinstance(when, str) else when
         assert "not ansible_check_mode" in conditions, name
-    for task in (t for t in wait if "ansible.builtin.uri" in t):
-        conditions = [task["when"]] if isinstance(task["when"], str) else task["when"]
-        assert "not ansible_check_mode" in conditions
 
 
 def test_stub_assert_rejects_placeholder_names_too():
@@ -241,8 +309,10 @@ def test_stub_assert_rejects_placeholder_names_too():
 
 
 def test_uid_assert_is_guarded():
-    # The uid-pin condition must short-circuit: dereferencing
-    # getent_passwd[syncthing_user][2] for a MISSING account raises a
+    # getent returns [password, uid, gid, gecos, home, shell], so [1] is
+    # the UID; [2] is the primary GID and would compare the wrong field.
+    # The condition must also short-circuit: dereferencing
+    # getent_passwd[syncthing_user][1] for a MISSING account raises a
     # raw Jinja error before fail_msg can render. A single `and`
     # expression guards the dereference behind the `in` membership test,
     # so the assert fails with its actionable message instead.
@@ -254,7 +324,8 @@ def test_uid_assert_is_guarded():
     condition = assert_that[0]
     assert "syncthing_user in syncthing_getent.getent_passwd" in condition
     assert " and " in condition
-    assert "getent_passwd[syncthing_user][2] | int == syncthing_uid | int" in condition
+    assert "getent_passwd[syncthing_user][1] | int == syncthing_uid | int" in condition
+    assert "getent_passwd[syncthing_user][2]" not in condition
 
 
 def test_identity_seed_is_installed_only_as_a_pair():
