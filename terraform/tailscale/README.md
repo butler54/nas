@@ -112,3 +112,36 @@ terraform apply
   or autoApprovers, or it drifts — keep the two lists in sync with
   `tailscale_advertise_routes` in
   `ansible/inventory/group_vars/nas/main.yml`.
+
+---
+
+## Review fixes applied (Inkling, PR #21)
+
+- **`autoApprovers.exitNode`** added (exit-node approval is a separate key,
+  not part of `routes`); `routes` keeps only the subnet route.
+- **`tagOwners`** now uses a full login. TODO-VERIFY: confirm the exact
+  login (e.g. `butler54@github`) in the admin console before first apply —
+  the API rejects bare fragments at plan time (fails safe).
+- **Routes resource is REPLACE, not merge**: `tailscale_device_subnet_routes`
+  calls `SetSubnetRoutes`, which replaces the enabled list wholesale. Any
+  console-enabled route not in the list is silently revoked on first apply.
+  Before the first apply: `terraform import
+  tailscale_device_subnet_routes.nas <node_id>` (node_id from
+  `tailscale status --json` or the admin console) so the plan shows the
+  real diff instead of a blind create.
+- **`terraform destroy` of the routes resource disables every route,
+  including the exit node** (`SetSubnetRoutes(id, [])`). Do not destroy
+  casually.
+- **`terraform init` hard-depends on the NAS being up**: the S3 backend
+  endpoint (MinIO :9000 behind the Tailscale LE cert) must be serving.
+  Bootstrap order: Ansible converge → MinIO healthy + TLS valid + tfstate
+  bucket present → terraform init/plan/apply. Root creds are used as
+  backend creds (from the vault, env-only); a bucket-scoped MinIO IAM key
+  is the future hardening.
+- **Device lookup**: `data.tailscale_device.nas` matches by hostname and
+  takes the first result — verify exactly one `nas` device exists (no
+  stale duplicates) before plan, or import the routes resource with the
+  explicit node_id.
+- `.gitignore` extended: `*.tfplan`, `*.tfvars`, `*.tfvars.json`,
+  `override.tf*` — a stray tfvars file with a key must never be committable.
+- Commit `.terraform.lock.hcl` after the first `terraform init`.

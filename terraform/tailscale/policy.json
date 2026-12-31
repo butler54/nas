@@ -1,6 +1,6 @@
 {
   "tagOwners": {
-    "tag:nas": ["butler54@"]
+    "tag:nas": ["butler54@github"]
   },
   "acls": [
     {
@@ -11,9 +11,8 @@
   ],
   "autoApprovers": {
     "routes": {
-      "192.168.1.0/24": ["tag:nas"],
-      "0.0.0.0/0": ["tag:nas"],
-      "::/0": ["tag:nas"]
-    }
+      "192.168.1.0/24": ["tag:nas"]
+    },
+    "exitNode": ["tag:nas"]
   }
 }
