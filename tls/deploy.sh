@@ -88,11 +88,13 @@ fi
 
 # ---------------------------------------------------------------------------
 # 2. Patch the MinIO unit (idempotent): mount the certs directory and
-#    pass --certs-dir. The unit is standalone (unmanaged by OMV) since
-#    the OMV 8 migration, so editing it is safe. The patcher is a shared
-#    script (tls/patch-minio-unit.sh): renew.sh re-runs it weekly, so a
-#    unit regenerated without its TLS arguments self-heals instead of
-#    leaving a permanently failing renewal and an HTTP-only MinIO.
+#    pass --certs-dir. The unit is converged by the ansible `minio` role
+#    (unmanaged by OMV since the OMV 8 migration) and its template
+#    already carries the TLS arguments, so this is a no-op on a
+#    converged host. The patcher is a shared script
+#    (tls/patch-minio-unit.sh): renew.sh re-runs it weekly, so a unit
+#    that lost its TLS arguments self-heals instead of leaving a
+#    permanently failing renewal and an HTTP-only MinIO.
 # ---------------------------------------------------------------------------
 install -m 700 "${SCRIPT_SRC_DIR}/patch-minio-unit.sh" "$PATCHER_INSTALL_PATH"
 "$PATCHER_INSTALL_PATH" || die "minio unit patcher failed (see message above)"
