@@ -53,12 +53,39 @@
     tailscale_args: "--advertise-routes={{ tailscale_advertise_routes | join(',') }} --accept-routes={{ 'true' if tailscale_accept_routes else 'false' }}"
     # The vault secret is consumed only for a fresh registration. An
     # already-registered node skips `tailscale up` entirely (tailscale_up_skip),
-    # so the vault's placeholder secret is never passed to the daemon and
-    # changes to tailscale_args are not force-applied to a live node.
-    # shortcut: route changes in group_vars only take effect on fresh registration
+    # so the vault's placeholder secret is never passed to the daemon.
     tailscale_authkey: "{{ '' if tailscale_registered | bool else tailscale_oauth_secret }}"
     tailscale_up_skip: "{{ tailscale_registered | bool }}"
     tailscale_tags: "{{ tailscale_node_tags }}"
     tailscale_oauth_ephemeral: "{{ tailscale_oauth_ephemeral }}"
     tailscale_oauth_preauthorized: "{{ tailscale_oauth_preauthorized }}"
     tailscale_auth_key_in_state: "{{ tailscale_auth_key_in_state }}"
+
+- name: Read the node's current local tailscale preferences
+  ansible.builtin.command:
+    cmd: tailscale debug prefs
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  register: tailscale_prefs_probe
+  when: tailscale_registered | bool
+
+- name: Converge the LOCAL advertisement on an already-registered node
+  # The artis3n role only applies tailscale_args at fresh registration
+  # (up is skipped on registered nodes), so route/exit-node advertisement
+  # would silently drift. `tailscale set` is the local-only converge path;
+  # it runs ONLY when the advertised routes differ from the desired set,
+  # preserving changed=0. Control-plane APPROVAL of advertised routes is
+  # deliberately out of scope for this repo — that stays a manual
+  # admin-console action.
+  ansible.builtin.command:
+    cmd: >
+      tailscale set
+      --advertise-routes={{ tailscale_advertise_routes | join(',') }}
+      --accept-routes={{ 'true' if tailscale_accept_routes else 'false' }}
+  # Runs only on detected drift, so execution IS the change.
+  changed_when: true
+  when:
+    - tailscale_registered | bool
+    - tailscale_prefs_probe.rc | int == 0
+    - (tailscale_prefs_probe.stdout | from_json).AdvertiseRoutes | default([]) | sort != tailscale_advertise_routes | sort
