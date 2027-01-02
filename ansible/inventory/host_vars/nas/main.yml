@@ -65,8 +65,8 @@ minio_tls_hostname: nas.story-beta.ts.net
 minio_server_url: "https://nas.story-beta.ts.net:9000"
 minio_browser_redirect_url: "https://nas.story-beta.ts.net:9001"
 minio_buckets:
-  - tfstate
-minio_bucket_versioning: true  # S3 versioning on all managed buckets (tfstate history)
+  - name: tfstate
+    versioning: true
 
 # --- node exporter -------------------------------------------------------
 node_exporter_textfile_dir: /var/lib/prometheus/node-exporter
