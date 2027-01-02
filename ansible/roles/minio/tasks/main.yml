@@ -182,11 +182,15 @@
 - name: Ensure the declared buckets exist
   # no_log: the task args carry the MinIO root credentials. TLS validates
   # against the Let's Encrypt chain in the default CA bundle.
+  # versioning: driven per-bucket from host_vars via minio_bucket_versioning
+  # (MinIO supports S3 versioning; enabling is additive — existing objects
+  # gain a null version, new writes get real version IDs).
   amazon.aws.s3_bucket:
     name: "{{ item }}"
     endpoint_url: "https://{{ minio_tls_hostname }}:{{ minio_api_port }}"
     access_key: "{{ minio_root_user }}"
     secret_key: "{{ minio_root_password }}"
+    versioning: "{{ 'true' if minio_bucket_versioning | default(false) | bool else omit }}"
     state: present
   loop: "{{ minio_buckets }}"
   no_log: true
